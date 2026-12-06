@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -27,6 +28,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.pocketbot.app.domain.ProviderPreset
 import com.pocketbot.app.domain.ProviderPresets
 import kotlinx.coroutines.launch
 
@@ -49,6 +52,7 @@ fun SettingsScreen(
     getApiKey: (String) -> String,
     onSaveApiKey: (String, String) -> Unit,
     onTestConnection: suspend (String, String, String, String) -> Pair<Boolean, String>,
+    onApplyProviderToAllBots: (ProviderPreset) -> Unit,
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -111,6 +115,7 @@ fun SettingsScreen(
             items(filtered, key = { it.id }) { preset ->
                 val isExpanded = expandedId == preset.id
                 var keyValue by remember(preset.id) { mutableStateOf(getApiKey(preset.id)) }
+                var isTesting by remember(preset.id) { mutableStateOf(false) }
                 var statusText by remember(preset.id) { mutableStateOf<Pair<Boolean, String>?>(null) }
                 val hasKey = keyValue.isNotBlank()
 
@@ -125,8 +130,8 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(preset.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                    if (hasKey) {
-                                        Icon(Icons.Default.CheckCircle, contentDescription = "Configured", tint = MaterialTheme.colorScheme.secondary)
+                                    if (hasKey && statusText?.first != false) {
+                                        Icon(Icons.Default.CheckCircle, contentDescription = "Key saved", tint = MaterialTheme.colorScheme.secondary)
                                     }
                                 }
                                 Text(preset.tagline, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -152,23 +157,42 @@ fun SettingsScreen(
                                 singleLine = true
                             )
                             Spacer(modifier = Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = {
-                                    scope.launch {
-                                        statusText = onTestConnection(preset.id, preset.defaultBaseUrl, keyValue, preset.defaultModel)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(
+                                    enabled = !isTesting,
+                                    onClick = {
+                                        isTesting = true
+                                        scope.launch {
+                                            val res = onTestConnection(preset.id, preset.defaultBaseUrl, keyValue, preset.defaultModel)
+                                            statusText = res
+                                            if (res.first) {
+                                                onSaveApiKey(preset.id, keyValue)
+                                            }
+                                            isTesting = false
+                                        }
                                     }
-                                }) {
-                                    Text("Test")
+                                ) {
+                                    if (isTesting) CircularProgressIndicator(modifier = Modifier.height(16.dp))
+                                    else Text("Test & Save")
                                 }
                                 Button(onClick = {
                                     onSaveApiKey(preset.id, keyValue)
                                     statusText = true to "Saved!"
                                 }) {
-                                    Text("Save Key")
+                                    Text("Save")
+                                }
+                            }
+                            if (hasKey) {
+                                TextButton(onClick = {
+                                    onSaveApiKey(preset.id, keyValue)
+                                    onApplyProviderToAllBots(preset)
+                                    statusText = true to "All bots switched to ${preset.displayName}!"
+                                }) {
+                                    Text("Use ${preset.displayName} for all my bots")
                                 }
                             }
                             if (statusText != null) {
-                                Spacer(modifier = Modifier.height(6.dp))
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     statusText!!.second,
                                     color = if (statusText!!.first) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,

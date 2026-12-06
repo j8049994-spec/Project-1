@@ -26,6 +26,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +44,7 @@ import com.pocketbot.app.domain.ProviderPresets
 fun BotEditorScreen(
     existingBot: BotEntity?,
     defaultProviderId: String,
+    onFetchModels: suspend (String, String) -> List<String>,
     onBack: () -> Unit,
     onSave: (BotEntity) -> Unit,
     onDelete: (() -> Unit)? = null
@@ -58,6 +60,13 @@ fun BotEditorScreen(
     var autoApproveReadOnly by remember(existingBot) { mutableStateOf(existingBot?.autoApproveReadOnly ?: false) }
 
     val selectedPreset = ProviderPresets.byId(providerId)
+    var availableModels by remember(providerId) { mutableStateOf(selectedPreset.suggestedModels) }
+
+    LaunchedEffect(providerId, baseUrl) {
+        if (baseUrl.isNotBlank()) {
+            availableModels = onFetchModels(providerId, baseUrl)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -157,12 +166,12 @@ fun BotEditorScreen(
                 label = { Text("Model ID") }
             )
 
-            if (selectedPreset.suggestedModels.isNotEmpty()) {
+            if (availableModels.isNotEmpty()) {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    selectedPreset.suggestedModels.forEach { suggested ->
+                    availableModels.forEach { suggested ->
                         FilterChip(
                             selected = model == suggested,
                             onClick = { model = suggested },
@@ -201,7 +210,8 @@ fun BotEditorScreen(
                             providerId = providerId,
                             baseUrl = baseUrl.trim(),
                             model = model.trim(),
-                            autoApproveReadOnly = autoApproveReadOnly
+                            autoApproveReadOnly = autoApproveReadOnly,
+                            isSetupPending = false
                         )
                     )
                 }

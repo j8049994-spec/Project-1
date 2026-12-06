@@ -76,6 +76,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pocketbot.app.data.local.AuditLogEntity
 import com.pocketbot.app.data.local.BotEntity
@@ -173,12 +174,19 @@ fun BotChatScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(bot?.name ?: "Bot", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = bot?.name ?: "Bot",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         if (bot != null) {
                             Text(
-                                if (bot.isSetupPending) "Setting up in chat..." else bot.model,
+                                text = if (bot.isSetupPending) "Setup mode • tell me what to do" else bot.model,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -198,27 +206,33 @@ fun BotChatScreen(
                             contentDescription = "Voice replies"
                         )
                     }
-                    IconButton(onClick = { onOpenBrowser("https://duckduckgo.com") }) {
-                        Icon(Icons.Default.Language, contentDescription = "Bot Browser")
-                    }
-                    IconButton(onClick = { showMemorySheet = true }) {
-                        Icon(Icons.Default.Psychology, contentDescription = "Memory")
-                    }
-                    IconButton(onClick = { showRoutinesSheet = true }) {
-                        Icon(Icons.Default.Schedule, contentDescription = "Routines")
-                    }
                     Box {
                         IconButton(onClick = { showOverflow = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "More")
+                            Icon(Icons.Default.MoreVert, contentDescription = "Bot tools & settings")
                         }
                         DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }) {
                             DropdownMenuItem(
-                                text = { Text("Pages & Dashboards") },
+                                text = { Text("Bot Browser & Teach-a-Task") },
+                                leadingIcon = { Icon(Icons.Default.Language, contentDescription = null) },
+                                onClick = { showOverflow = false; onOpenBrowser("https://duckduckgo.com") }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Memory (${memories.size})") },
+                                leadingIcon = { Icon(Icons.Default.Psychology, contentDescription = null) },
+                                onClick = { showOverflow = false; showMemorySheet = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Routines (${routines.size})") },
+                                leadingIcon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+                                onClick = { showOverflow = false; showRoutinesSheet = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Pages & Dashboards (${pages.size})") },
                                 leadingIcon = { Icon(Icons.Default.Article, contentDescription = null) },
                                 onClick = { showOverflow = false; showPagesSheet = true }
                             )
                             DropdownMenuItem(
-                                text = { Text("Webhooks & Tools") },
+                                text = { Text("Webhooks & Tools (${tools.size})") },
                                 leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
                                 onClick = { showOverflow = false; showToolsSheet = true }
                             )
@@ -228,7 +242,7 @@ fun BotChatScreen(
                                 onClick = { showOverflow = false; showAuditSheet = true }
                             )
                             DropdownMenuItem(
-                                text = { Text("Edit Bot") },
+                                text = { Text("Edit Bot & Model") },
                                 leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                                 onClick = { showOverflow = false; onEditBot() }
                             )
@@ -248,14 +262,42 @@ fun BotChatScreen(
                     if (isSending) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
-                    if (bot != null && !bot.isSetupPending) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (bot?.isSetupPending == true) {
+                            AssistChip(
+                                onClick = { onSendMessage("Call yourself Research Pro. Send me a daily brief on AI & tech news.") },
+                                label = { Text("Daily research brief") }
+                            )
+                            AssistChip(
+                                onClick = { onSendMessage("Call yourself Outreach Assistant. Help me draft personalized outreach emails and remember my tone.") },
+                                label = { Text("Outreach drafts") }
+                            )
+                            AssistChip(
+                                onClick = { onSendMessage("Call yourself Ops Tracker. Help me organize daily priorities and save summaries as Pages.") },
+                                label = { Text("Ops & priorities") }
+                            )
+                        } else {
+                            AssistChip(
+                                onClick = { onOpenBrowser("https://duckduckgo.com") },
+                                leadingIcon = { Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("Browser") }
+                            )
+                            AssistChip(
+                                onClick = { showMemorySheet = true },
+                                leadingIcon = { Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("Memory") }
+                            )
+                            AssistChip(
+                                onClick = { showRoutinesSheet = true },
+                                leadingIcon = { Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("Routines") }
+                            )
                             AssistChip(
                                 onClick = { inputText = "Turn this into a daily scheduled routine." },
                                 label = { Text("Make Routine") }
@@ -264,18 +306,14 @@ fun BotChatScreen(
                                 onClick = { inputText = "Save your last answer as a clean HTML Page." },
                                 label = { Text("Save as Page") }
                             )
-                            AssistChip(
-                                onClick = { inputText = "Remember this preference about how I like things done: " },
-                                label = { Text("Teach Preference") }
-                            )
                         }
                     }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         IconButton(onClick = {
                             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -292,7 +330,14 @@ fun BotChatScreen(
                             value = inputText,
                             onValueChange = { inputText = it },
                             modifier = Modifier.weight(1f),
-                            placeholder = { Text("Message ${bot?.name ?: "bot"}...") },
+                            shape = MaterialTheme.shapes.extraLarge,
+                            placeholder = {
+                                Text(
+                                    "Message ${bot?.name ?: "bot"}...",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             maxLines = 4
                         )
                         IconButton(

@@ -48,8 +48,8 @@ object ProviderPresets {
         displayName = "xAI (Grok)",
         tagline = "Grok models directly from xAI",
         defaultBaseUrl = "https://api.x.ai/v1",
-        defaultModel = "grok-4",
-        suggestedModels = listOf("grok-4", "grok-3-mini", "grok-3"),
+        defaultModel = "grok-3-mini",
+        suggestedModels = listOf("grok-3-mini", "grok-3", "grok-4"),
         keyHint = "xai-..."
     )
 

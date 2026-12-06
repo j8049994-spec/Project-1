@@ -67,12 +67,70 @@ class OpenAiCompatibleClient {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    private fun sanitizeKey(raw: String): String {
+        return raw.trim().removeSurrounding("\"").removeSurrounding("'")
+    }
+
+    private fun formatFriendlyApiError(providerId: String, code: Int, rawBody: String): String {
+        val detail = runCatching {
+            val obj = JSONObject(rawBody)
+            obj.optJSONObject("error")?.optString("message")
+                ?: obj.optString("error").takeIf { it.isNotBlank() }
+        }.getOrNull().orEmpty().ifBlank { rawBody.take(260) }
+
+        val hint = when {
+            code == 403 && providerId == ProviderPresets.XAI.id ->
+                "\n\nTip: In console.x.ai, make sure this is an Inference API key (not a Management key) with 'chat' & 'models' permissions enabled, and that billing/credits are active."
+            code == 401 ->
+                "\n\nTip: Double-check that you pasted the full API key with no extra characters."
+            code == 403 ->
+                "\n\nTip: Your key doesn't have permission for this model or endpoint—check your provider dashboard."
+            code == 429 ->
+                "\n\nTip: Rate limit or quota exceeded—check your provider credits."
+            else -> ""
+        }
+        return "API error ($code): $detail$hint"
+    }
+
+    suspend fun fetchAvailableModels(
+        providerId: String,
+        baseUrl: String,
+        rawApiKey: String
+    ): List<String> = withContext(Dispatchers.IO) {
+        val apiKey = sanitizeKey(rawApiKey)
+        val cleanUrl = baseUrl.trim().trimEnd('/')
+        val preset = ProviderPresets.byId(providerId)
+        if (cleanUrl.isBlank() || preset.isAnthropicNative) return@withContext preset.suggestedModels
+
+        return@withContext try {
+            val req = Request.Builder()
+                .url("$cleanUrl/models")
+                .apply { if (apiKey.isNotBlank()) addHeader("Authorization", "Bearer $apiKey") }
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext preset.suggestedModels
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val arr = json.optJSONArray("data") ?: return@withContext preset.suggestedModels
+                val models = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val id = arr.optJSONObject(i)?.optString("id").orEmpty()
+                    if (id.isNotBlank()) models.add(id)
+                }
+                models.take(25).ifEmpty { preset.suggestedModels }
+            }
+        } catch (_: Exception) {
+            preset.suggestedModels
+        }
+    }
+
     suspend fun testConnection(
         providerId: String,
         baseUrl: String,
-        apiKey: String,
+        rawApiKey: String,
         model: String
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val apiKey = sanitizeKey(rawApiKey)
         val cleanUrl = baseUrl.trim().trimEnd('/')
         if (cleanUrl.isBlank()) return@withContext false to "Base URL is required."
         val preset = ProviderPresets.byId(providerId)
@@ -98,7 +156,7 @@ class OpenAiCompatibleClient {
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) true to "Connected to ${preset.displayName}!"
-                    else false to "Error ${resp.code}: ${resp.body?.string()?.take(180).orEmpty()}"
+                    else false to formatFriendlyApiError(providerId, resp.code, resp.body?.string().orEmpty())
                 }
             } else {
                 val req = Request.Builder()
@@ -127,7 +185,7 @@ class OpenAiCompatibleClient {
                         if (res.errorMessage == null) true to "Connected to ${preset.displayName}!"
                         else false to res.errorMessage
                     } else {
-                        false to "Error ${resp.code}: ${resp.body?.string()?.take(180).orEmpty()}"
+                        false to formatFriendlyApiError(providerId, resp.code, resp.body?.string().orEmpty())
                     }
                 }
             }
@@ -138,7 +196,7 @@ class OpenAiCompatibleClient {
 
     suspend fun streamComplete(
         bot: BotEntity,
-        apiKey: String,
+        rawApiKey: String,
         memories: List<MemoryFactEntity>,
         history: List<MessageEntity>,
         tools: List<BotToolEntity> = emptyList(),
@@ -146,11 +204,12 @@ class OpenAiCompatibleClient {
         extraSystemContext: String? = null,
         onDelta: (String) -> Unit
     ): BotCompletionResult = withContext(Dispatchers.IO) {
+        val apiKey = sanitizeKey(rawApiKey)
         val preset = ProviderPresets.byId(bot.providerId)
         if (apiKey.isBlank() && bot.providerId != ProviderPresets.OLLAMA.id) {
             return@withContext BotCompletionResult(
                 replyText = "",
-                errorMessage = "Missing API key for ${preset.displayName}. Open Settings (Key icon) to add it."
+                errorMessage = "Missing API key for ${preset.displayName}. Tap the Key icon on Home to add it."
             )
         }
 
@@ -172,12 +231,9 @@ class OpenAiCompatibleClient {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     val rawBody = response.body?.string().orEmpty()
-                    val detail = runCatching {
-                        JSONObject(rawBody).optJSONObject("error")?.optString("message")
-                    }.getOrNull().orEmpty().ifBlank { rawBody.take(300) }
                     return@withContext BotCompletionResult(
                         replyText = "",
-                        errorMessage = "API error (${response.code}): $detail"
+                        errorMessage = formatFriendlyApiError(bot.providerId, response.code, rawBody)
                     )
                 }
 
@@ -222,18 +278,19 @@ class OpenAiCompatibleClient {
 
     suspend fun complete(
         bot: BotEntity,
-        apiKey: String,
+        rawApiKey: String,
         memories: List<MemoryFactEntity>,
         history: List<MessageEntity>,
         tools: List<BotToolEntity> = emptyList(),
         peerBotNames: List<String> = emptyList(),
         extraSystemContext: String? = null
     ): BotCompletionResult = withContext(Dispatchers.IO) {
+        val apiKey = sanitizeKey(rawApiKey)
         val preset = ProviderPresets.byId(bot.providerId)
         if (apiKey.isBlank() && bot.providerId != ProviderPresets.OLLAMA.id) {
             return@withContext BotCompletionResult(
                 replyText = "",
-                errorMessage = "Missing API key for ${preset.displayName}. Open Settings (Key icon) to add it."
+                errorMessage = "Missing API key for ${preset.displayName}. Tap the Key icon on Home to add it."
             )
         }
 
@@ -255,12 +312,9 @@ class OpenAiCompatibleClient {
             client.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val detail = runCatching {
-                        JSONObject(rawBody).optJSONObject("error")?.optString("message")
-                    }.getOrNull().orEmpty().ifBlank { rawBody.take(300) }
                     return@withContext BotCompletionResult(
                         replyText = "",
-                        errorMessage = "API error (${response.code}): $detail"
+                        errorMessage = formatFriendlyApiError(bot.providerId, response.code, rawBody)
                     )
                 }
 
@@ -334,7 +388,7 @@ class OpenAiCompatibleClient {
                 if (!response.isSuccessful) {
                     return BotCompletionResult(
                         replyText = "",
-                        errorMessage = "Anthropic error (${response.code}): ${rawBody.take(250)}"
+                        errorMessage = formatFriendlyApiError(bot.providerId, response.code, rawBody)
                     )
                 }
                 val json = JSONObject(rawBody)
@@ -537,7 +591,7 @@ class OpenAiCompatibleClient {
     suspend fun fetchUrlPreview(url: String): String = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(url)
-            .addHeader("User-Agent", "PocketBot-Android/0.4")
+            .addHeader("User-Agent", "PocketBot-Android/0.5")
             .get()
             .build()
         return@withContext try {
@@ -560,7 +614,7 @@ class OpenAiCompatibleClient {
         return@withContext try {
             val builder = Request.Builder()
                 .url(tool.url)
-                .addHeader("User-Agent", "PocketBot-Android/0.4")
+                .addHeader("User-Agent", "PocketBot-Android/0.5")
             if (tool.method.equals("GET", ignoreCase = true)) {
                 builder.get()
             } else {

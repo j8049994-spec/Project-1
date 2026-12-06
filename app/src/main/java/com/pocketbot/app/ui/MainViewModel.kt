@@ -67,6 +67,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         model: String
     ): Pair<Boolean, String> = repo.testProviderConnection(providerId, baseUrl, apiKey, model)
 
+    suspend fun fetchModels(providerId: String, baseUrl: String): List<String> {
+        return repo.fetchModelsForProvider(providerId, baseUrl, repo.getApiKey(providerId))
+    }
+
+    fun applyProviderToAllBots(preset: ProviderPreset, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            repo.applyProviderToAllBots(preset)
+            onDone()
+        }
+    }
+
     fun completeOnboarding(preset: ProviderPreset, apiKey: String, onDone: () -> Unit) {
         viewModelScope.launch {
             repo.completeOnboardingWithProvider(preset, apiKey)

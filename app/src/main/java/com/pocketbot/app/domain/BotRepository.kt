@@ -57,6 +57,26 @@ class BotRepository(private val context: Context) {
         model: String
     ): Pair<Boolean, String> = client.testConnection(providerId, baseUrl, apiKey, model)
 
+    suspend fun fetchModelsForProvider(
+        providerId: String,
+        baseUrl: String,
+        apiKey: String
+    ): List<String> = client.fetchAvailableModels(providerId, baseUrl, apiKey)
+
+    suspend fun applyProviderToAllBots(preset: ProviderPreset) {
+        val all = db.botDao().getAll()
+        all.forEach { bot ->
+            db.botDao().update(
+                bot.copy(
+                    providerId = preset.id,
+                    baseUrl = preset.defaultBaseUrl,
+                    model = preset.defaultModel,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
     suspend fun completeOnboardingWithProvider(preset: ProviderPreset, apiKey: String) {
         if (apiKey.isNotBlank()) {
             keyStore.saveKey(preset.id, apiKey)
@@ -227,7 +247,7 @@ class BotRepository(private val context: Context) {
 
         val result = client.streamComplete(
             bot = freshBot,
-            apiKey = apiKey,
+            rawApiKey = apiKey,
             memories = memories,
             history = history,
             tools = tools,
@@ -250,7 +270,6 @@ class BotRepository(private val context: Context) {
             return
         }
 
-        // 1. Conversational self-configuration
         result.botConfig?.let { cfg ->
             val updated = bot.copy(
                 name = cfg.name,
@@ -270,13 +289,11 @@ class BotRepository(private val context: Context) {
             )
         }
 
-        // 2. Memories
         result.extractedMemories.forEach { fact ->
             db.memoryDao().insert(MemoryFactEntity(botId = bot.id, fact = fact))
             logAudit(bot.id, "memory_saved", fact)
         }
 
-        // 3. Routines created conversationally
         result.createdRoutines.forEach { r ->
             val id = db.routineDao().insert(
                 RoutineEntity(
@@ -301,7 +318,6 @@ class BotRepository(private val context: Context) {
             )
         }
 
-        // 4. Pages
         result.savedPages.forEach { page ->
             db.botPageDao().insert(
                 BotPageEntity(botId = bot.id, title = page.title, content = page.content, isHtml = page.isHtml)
@@ -309,10 +325,8 @@ class BotRepository(private val context: Context) {
             logAudit(bot.id, "page_created", page.title)
         }
 
-        // 5. Assistant message
         db.messageDao().insert(MessageEntity(botId = bot.id, role = "assistant", content = result.replyText))
 
-        // 6. Peer-bot delegation (multi-step local handoff)
         result.delegation?.let { del ->
             val peer = db.botDao().getAll().firstOrNull {
                 it.id != bot.id && it.name.equals(del.targetBotName, ignoreCase = true)
@@ -330,7 +344,7 @@ class BotRepository(private val context: Context) {
                 val peerMem = db.memoryDao().getForBot(peer.id)
                 val peerRes = client.complete(
                     bot = peer,
-                    apiKey = peerKey,
+                    rawApiKey = peerKey,
                     memories = peerMem,
                     history = listOf(MessageEntity(botId = peer.id, role = "user", content = del.task))
                 )
@@ -346,7 +360,6 @@ class BotRepository(private val context: Context) {
             }
         }
 
-        // 7. Custom Webhook Tool
         val pendingTool = result.pendingToolCall
         if (pendingTool != null) {
             val matched = tools.firstOrNull { it.name.equals(pendingTool.toolName, ignoreCase = true) }
@@ -372,7 +385,6 @@ class BotRepository(private val context: Context) {
             }
         }
 
-        // 8. HTTP / Browser request
         val urlToFetch = result.pendingHttpUrl ?: result.openBrowserUrl
         if (!urlToFetch.isNullOrBlank()) {
             if (bot.autoApproveReadOnly && result.pendingHttpUrl != null) {
@@ -409,7 +421,7 @@ class BotRepository(private val context: Context) {
                 val memories = db.memoryDao().getForBot(bot.id)
                 val res = client.complete(
                     bot = bot,
-                    apiKey = apiKey,
+                    rawApiKey = apiKey,
                     memories = memories,
                     history = listOf(MessageEntity(botId = bot.id, role = "user", content = prompt))
                 )
@@ -448,7 +460,7 @@ class BotRepository(private val context: Context) {
             }
             val result = client.complete(
                 bot = bot,
-                apiKey = apiKey,
+                rawApiKey = apiKey,
                 memories = memories,
                 history = mappedHistory,
                 extraSystemContext = "You are '${bot.name}' (${bot.role}) collaborating in a group room '${thread.title}' with other AI teammates. Be concise and build on what others said without repeating them."

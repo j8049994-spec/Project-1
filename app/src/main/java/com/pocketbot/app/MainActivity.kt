@@ -210,6 +210,7 @@ class MainActivity : ComponentActivity() {
                         BotEditorScreen(
                             existingBot = existingBot,
                             defaultProviderId = activeProviderId,
+                            onFetchModels = { pid, url -> vm.fetchModels(pid, url) },
                             onBack = { navController.popBackStack() },
                             onSave = { updated ->
                                 vm.saveBot(updated) { savedId ->
@@ -235,6 +236,7 @@ class MainActivity : ComponentActivity() {
                             onTestConnection = { pid, url, key, model ->
                                 vm.testConnection(pid, url, key, model)
                             },
+                            onApplyProviderToAllBots = { preset -> vm.applyProviderToAllBots(preset) },
                             onBack = { navController.popBackStack() }
                         )
                     }

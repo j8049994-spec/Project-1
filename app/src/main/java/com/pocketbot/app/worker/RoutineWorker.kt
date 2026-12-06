@@ -20,6 +20,7 @@ import androidx.work.workDataOf
 import com.pocketbot.app.MainActivity
 import com.pocketbot.app.R
 import com.pocketbot.app.data.local.AppDatabase
+import com.pocketbot.app.data.local.AuditLogEntity
 import com.pocketbot.app.data.local.MemoryFactEntity
 import com.pocketbot.app.data.local.MessageEntity
 import com.pocketbot.app.data.local.RoutineEntity
@@ -56,7 +57,8 @@ class RoutineWorker(
 
         val memories = db.memoryDao().getForBot(bot.id)
         val history = db.messageDao().getForBot(bot.id)
-        val result = client.complete(bot, apiKey, memories, history)
+        val tools = db.botToolDao().getForBot(bot.id)
+        val result = client.complete(bot, apiKey, memories, history, tools)
 
         if (result.errorMessage == null) {
             result.extractedMemories.forEach { fact ->
@@ -71,6 +73,13 @@ class RoutineWorker(
             )
             db.routineDao().update(routine.copy(lastRunAt = System.currentTimeMillis()))
             db.botDao().update(bot.copy(updatedAt = System.currentTimeMillis()))
+            db.auditLogDao().insert(
+                AuditLogEntity(
+                    botId = bot.id,
+                    actionType = "routine_completed",
+                    summary = "Ran '${routine.title}'"
+                )
+            )
             postNotification(bot.id, bot.name, routine.title, result.replyText)
         } else {
             db.messageDao().insert(
@@ -78,6 +87,13 @@ class RoutineWorker(
                     botId = bot.id,
                     role = "system_info",
                     content = "Routine '${routine.title}' failed: ${result.errorMessage}"
+                )
+            )
+            db.auditLogDao().insert(
+                AuditLogEntity(
+                    botId = bot.id,
+                    actionType = "routine_failed",
+                    summary = "'${routine.title}': ${result.errorMessage.take(140)}"
                 )
             )
         }
