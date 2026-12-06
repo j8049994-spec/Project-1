@@ -4,7 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import com.pocketbot.app.domain.ProviderPresets
+import com.pocketbot.app.domain.BotTemplates
+import com.pocketbot.app.domain.ProviderPreset
 
 @Database(
     entities = [
@@ -13,10 +14,11 @@ import com.pocketbot.app.domain.ProviderPresets
         MemoryFactEntity::class,
         RoutineEntity::class,
         BotPageEntity::class,
+        BotToolEntity::class,
         GroupThreadEntity::class,
         GroupMessageEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -25,6 +27,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun memoryDao(): MemoryDao
     abstract fun routineDao(): RoutineDao
     abstract fun botPageDao(): BotPageDao
+    abstract fun botToolDao(): BotToolDao
     abstract fun groupChatDao(): GroupChatDao
 
     companion object {
@@ -45,42 +48,29 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        suspend fun seedStarterBotsIfNeeded(db: AppDatabase) {
+        suspend fun seedStarterBotsForProvider(db: AppDatabase, preset: ProviderPreset) {
             if (db.botDao().count() > 0) return
-            val venice = ProviderPresets.VENICE
-            val starterBots = listOf(
-                BotEntity(
-                    name = "Chief of Staff",
-                    role = "Daily planner, organizer & memory keeper",
-                    systemPrompt = "You are a sharp, practical Chief of Staff. Help the user organize priorities, track decisions, and remember key facts. Keep answers clear and actionable.",
-                    providerId = venice.id,
-                    baseUrl = venice.defaultBaseUrl,
-                    model = venice.defaultModel
-                ),
-                BotEntity(
-                    name = "Researcher",
-                    role = "Deep dives, web lookups & reports",
-                    systemPrompt = "You are a thorough research analyst. Break down complex topics, compare options with clear trade-offs, and save structured reports as Pages when helpful.",
-                    providerId = venice.id,
-                    baseUrl = venice.defaultBaseUrl,
-                    model = venice.defaultModel
-                ),
-                BotEntity(
-                    name = "Builder",
-                    role = "Automation, prompts & product ideas",
-                    systemPrompt = "You are a pragmatic product & automation builder. Help design workflows, prompts, scripts, and business systems step by step.",
-                    providerId = venice.id,
-                    baseUrl = venice.defaultBaseUrl,
-                    model = venice.defaultModel
+            val starterTemplates = BotTemplates.ALL.take(3)
+            val ids = starterTemplates.map { tpl ->
+                db.botDao().insert(
+                    BotEntity(
+                        name = tpl.name,
+                        role = tpl.role,
+                        systemPrompt = tpl.systemPrompt,
+                        providerId = preset.id,
+                        baseUrl = preset.defaultBaseUrl,
+                        model = preset.defaultModel
+                    )
                 )
-            )
-            val ids = starterBots.map { db.botDao().insert(it) }
-            db.groupChatDao().insertThread(
-                GroupThreadEntity(
-                    title = "All-Hands Team Room",
-                    botIdsCsv = ids.joinToString(",")
+            }
+            if (ids.isNotEmpty()) {
+                db.groupChatDao().insertThread(
+                    GroupThreadEntity(
+                        title = "All-Hands Team Room",
+                        botIdsCsv = ids.joinToString(",")
+                    )
                 )
-            )
+            }
         }
     }
 }

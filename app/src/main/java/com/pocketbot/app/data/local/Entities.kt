@@ -38,7 +38,7 @@ data class MessageEntity(
     val role: String, // "user", "assistant", "approval", "tool", "system_info"
     val content: String,
     val approvalStatus: String? = null, // null, "pending", "approved", "denied"
-    val pendingActionType: String? = null, // "http_get", "open_url"
+    val pendingActionType: String? = null, // "http_get", "open_url", "webhook_call"
     val pendingActionPayload: String? = null,
     val timestamp: Long = System.currentTimeMillis()
 )
@@ -106,11 +106,33 @@ data class BotPageEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "bot_tools",
+    foreignKeys = [
+        ForeignKey(
+            entity = BotEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["botId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("botId")]
+)
+data class BotToolEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val botId: Long,
+    val name: String,
+    val description: String,
+    val method: String = "POST", // "GET" or "POST"
+    val url: String,
+    val requiresApproval: Boolean = true
+)
+
 @Entity(tableName = "group_threads")
 data class GroupThreadEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
-    val botIdsCsv: String, // e.g. "1,2,3"
+    val botIdsCsv: String,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -130,7 +152,7 @@ data class GroupThreadEntity(
 data class GroupMessageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val threadId: Long,
-    val senderName: String, // "You" or bot name
+    val senderName: String,
     val senderBotId: Long? = null,
     val content: String,
     val timestamp: Long = System.currentTimeMillis()

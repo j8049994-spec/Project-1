@@ -105,6 +105,21 @@ interface BotPageDao {
 }
 
 @Dao
+interface BotToolDao {
+    @Query("SELECT * FROM bot_tools WHERE botId = :botId ORDER BY id DESC")
+    fun observeForBot(botId: Long): Flow<List<BotToolEntity>>
+
+    @Query("SELECT * FROM bot_tools WHERE botId = :botId ORDER BY id DESC")
+    suspend fun getForBot(botId: Long): List<BotToolEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(tool: BotToolEntity): Long
+
+    @Delete
+    suspend fun delete(tool: BotToolEntity)
+}
+
+@Dao
 interface GroupChatDao {
     @Query("SELECT * FROM group_threads ORDER BY updatedAt DESC")
     fun observeThreads(): Flow<List<GroupThreadEntity>>

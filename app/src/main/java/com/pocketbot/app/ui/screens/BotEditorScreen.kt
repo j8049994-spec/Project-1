@@ -35,17 +35,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pocketbot.app.data.local.BotEntity
+import com.pocketbot.app.domain.BotTemplates
 import com.pocketbot.app.domain.ProviderPresets
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BotEditorScreen(
     existingBot: BotEntity?,
+    defaultProviderId: String,
     onBack: () -> Unit,
     onSave: (BotEntity) -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
-    val initialPreset = ProviderPresets.byId(existingBot?.providerId ?: ProviderPresets.VENICE.id)
+    val initialPreset = ProviderPresets.byId(existingBot?.providerId ?: defaultProviderId)
 
     var name by remember(existingBot) { mutableStateOf(existingBot?.name ?: "") }
     var role by remember(existingBot) { mutableStateOf(existingBot?.role ?: "") }
@@ -84,6 +86,26 @@ fun BotEditorScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (existingBot == null) {
+                Text("Role Templates", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BotTemplates.ALL.forEach { tpl ->
+                        FilterChip(
+                            selected = name == tpl.name,
+                            onClick = {
+                                name = tpl.name
+                                role = tpl.role
+                                systemPrompt = tpl.systemPrompt
+                            },
+                            label = { Text(tpl.name) }
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
@@ -135,16 +157,18 @@ fun BotEditorScreen(
                 label = { Text("Model ID") }
             )
 
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                selectedPreset.suggestedModels.forEach { suggested ->
-                    FilterChip(
-                        selected = model == suggested,
-                        onClick = { model = suggested },
-                        label = { Text(suggested) }
-                    )
+            if (selectedPreset.suggestedModels.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    selectedPreset.suggestedModels.forEach { suggested ->
+                        FilterChip(
+                            selected = model == suggested,
+                            onClick = { model = suggested },
+                            label = { Text(suggested) }
+                        )
+                    }
                 }
             }
 

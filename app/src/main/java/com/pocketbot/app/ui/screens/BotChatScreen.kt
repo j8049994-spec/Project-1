@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,19 +27,26 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -60,11 +68,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pocketbot.app.data.local.BotEntity
 import com.pocketbot.app.data.local.BotPageEntity
+import com.pocketbot.app.data.local.BotToolEntity
 import com.pocketbot.app.data.local.MemoryFactEntity
 import com.pocketbot.app.data.local.MessageEntity
 import com.pocketbot.app.data.local.RoutineEntity
@@ -78,10 +89,12 @@ fun BotChatScreen(
     memories: List<MemoryFactEntity>,
     routines: List<RoutineEntity>,
     pages: List<BotPageEntity>,
+    tools: List<BotToolEntity>,
     isSending: Boolean,
     streamingText: String,
     onBack: () -> Unit,
     onEditBot: () -> Unit,
+    onClearChat: () -> Unit,
     onOpenBrowser: (String) -> Unit,
     onOpenPage: (Long) -> Unit,
     onSendMessage: (String) -> Unit,
@@ -92,13 +105,18 @@ fun BotChatScreen(
     onToggleRoutine: (RoutineEntity, Boolean) -> Unit,
     onRunRoutineNow: (RoutineEntity) -> Unit,
     onDeleteRoutine: (RoutineEntity) -> Unit,
-    onDeletePage: (BotPageEntity) -> Unit
+    onDeletePage: (BotPageEntity) -> Unit,
+    onSaveTool: (BotToolEntity) -> Unit,
+    onDeleteTool: (BotToolEntity) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var inputText by remember { mutableStateOf("") }
     var showMemorySheet by remember { mutableStateOf(false) }
     var showRoutinesSheet by remember { mutableStateOf(false) }
     var showPagesSheet by remember { mutableStateOf(false) }
+    var showToolsSheet by remember { mutableStateOf(false) }
+    var showOverflow by remember { mutableStateOf(false) }
     var voiceReplyEnabled by remember { mutableStateOf(false) }
     var lastSpokenId by remember { mutableStateOf(-1L) }
     val listState = rememberLazyListState()
@@ -174,17 +192,38 @@ fun BotChatScreen(
                     IconButton(onClick = { onOpenBrowser("https://duckduckgo.com") }) {
                         Icon(Icons.Default.Language, contentDescription = "Bot Browser")
                     }
-                    IconButton(onClick = { showPagesSheet = true }) {
-                        Icon(Icons.Default.Article, contentDescription = "Pages")
-                    }
                     IconButton(onClick = { showMemorySheet = true }) {
                         Icon(Icons.Default.Psychology, contentDescription = "Memory")
                     }
                     IconButton(onClick = { showRoutinesSheet = true }) {
                         Icon(Icons.Default.Schedule, contentDescription = "Routines")
                     }
-                    IconButton(onClick = onEditBot) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit Bot")
+                    Box {
+                        IconButton(onClick = { showOverflow = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More")
+                        }
+                        DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Pages & Dashboards") },
+                                leadingIcon = { Icon(Icons.Default.Article, contentDescription = null) },
+                                onClick = { showOverflow = false; showPagesSheet = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Webhooks & Tools") },
+                                leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
+                                onClick = { showOverflow = false; showToolsSheet = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Edit Bot") },
+                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                onClick = { showOverflow = false; onEditBot() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Clear Chat") },
+                                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                                onClick = { showOverflow = false; onClearChat() }
+                            )
+                        }
                     }
                 }
             )
@@ -244,7 +283,7 @@ fun BotChatScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "Start chatting with ${bot?.name ?: "your bot"}.\nUse the Browser icon for Login Handoff & Teach-a-Task, or the Clock icon for Routines.",
+                    "Start chatting with ${bot?.name ?: "your bot"}.\nUse the Browser icon for Login Handoff & Teach-a-Task, or the menu for Pages & Webhooks.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -274,12 +313,23 @@ fun BotChatScreen(
                         )
                         "system_info" -> SystemInfoBubble(msg.content)
                         "tool" -> SystemInfoBubble("Tool Result:\n${msg.content.take(400)}")
-                        else -> ChatBubble(isUser = msg.role == "user", content = msg.content)
+                        else -> ChatBubble(
+                            isUser = msg.role == "user",
+                            content = msg.content,
+                            onCopy = { clipboard.setText(AnnotatedString(msg.content)) },
+                            onShare = {
+                                val share = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, msg.content)
+                                }
+                                context.startActivity(Intent.createChooser(share, "Share message"))
+                            }
+                        )
                     }
                 }
                 if (streamingText.isNotBlank()) {
                     item(key = "streaming") {
-                        ChatBubble(isUser = false, content = streamingText)
+                        ChatBubble(isUser = false, content = streamingText, onCopy = {}, onShare = {})
                     }
                 }
             }
@@ -288,11 +338,7 @@ fun BotChatScreen(
 
     if (showMemorySheet && bot != null) {
         ModalBottomSheet(onDismissRequest = { showMemorySheet = false }) {
-            MemorySheetContent(
-                memories = memories,
-                onAdd = onAddMemory,
-                onDelete = onDeleteMemory
-            )
+            MemorySheetContent(memories = memories, onAdd = onAddMemory, onDelete = onDeleteMemory)
         }
     }
 
@@ -313,21 +359,34 @@ fun BotChatScreen(
         ModalBottomSheet(onDismissRequest = { showPagesSheet = false }) {
             PagesSheetContent(
                 pages = pages,
-                onOpen = { pageId ->
-                    showPagesSheet = false
-                    onOpenPage(pageId)
-                },
+                onOpen = { pageId -> showPagesSheet = false; onOpenPage(pageId) },
                 onDelete = onDeletePage
+            )
+        }
+    }
+
+    if (showToolsSheet && bot != null) {
+        ModalBottomSheet(onDismissRequest = { showToolsSheet = false }) {
+            ToolsSheetContent(
+                botId = bot.id,
+                tools = tools,
+                onSave = onSaveTool,
+                onDelete = onDeleteTool
             )
         }
     }
 }
 
 @Composable
-private fun ChatBubble(isUser: Boolean, content: String) {
-    Row(
+private fun ChatBubble(
+    isUser: Boolean,
+    content: String,
+    onCopy: () -> Unit,
+    onShare: () -> Unit
+) {
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
     ) {
         Surface(
             shape = MaterialTheme.shapes.large,
@@ -339,6 +398,16 @@ private fun ChatBubble(isUser: Boolean, content: String) {
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
             )
+        }
+        if (!isUser) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(onClick = onCopy, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = onShare, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Share, contentDescription = "Share", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
     }
 }
@@ -494,6 +563,67 @@ private fun PagesSheetContent(
                         }
                         IconButton(onClick = { onDelete(page) }) { Icon(Icons.Default.Delete, contentDescription = "Delete page") }
                     }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ToolsSheetContent(
+    botId: Long,
+    tools: List<BotToolEntity>,
+    onSave: (BotToolEntity) -> Unit,
+    onDelete: (BotToolEntity) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var method by remember { mutableStateOf("POST") }
+
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text("Webhooks & Custom Tools", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Connect Zapier, n8n, Make, or any REST API endpoint for this bot.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedTextField(value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Tool name (e.g. post_to_slack)") })
+        Spacer(modifier = Modifier.height(6.dp))
+        OutlinedTextField(value = description, onValueChange = { description = it }, modifier = Modifier.fillMaxWidth(), label = { Text("What does it do?") })
+        Spacer(modifier = Modifier.height(6.dp))
+        OutlinedTextField(value = url, onValueChange = { url = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Webhook / API URL") })
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(selected = method == "POST", onClick = { method = "POST" }, label = { Text("POST") })
+            FilterChip(selected = method == "GET", onClick = { method = "GET" }, label = { Text("GET") })
+            Spacer(modifier = Modifier.weight(1f))
+            Button(
+                enabled = name.isNotBlank() && url.isNotBlank(),
+                onClick = {
+                    onSave(
+                        BotToolEntity(
+                            botId = botId,
+                            name = name.trim(),
+                            description = description.trim().ifBlank { "Custom webhook" },
+                            method = method,
+                            url = url.trim(),
+                            requiresApproval = true
+                        )
+                    )
+                    name = ""
+                    description = ""
+                    url = ""
+                }
+            ) { Text("Add Tool") }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        tools.forEach { tool ->
+            Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${tool.name} (${tool.method})", fontWeight = FontWeight.SemiBold)
+                        Text(tool.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = { onDelete(tool) }) { Icon(Icons.Default.Delete, contentDescription = "Delete tool") }
                 }
             }
         }

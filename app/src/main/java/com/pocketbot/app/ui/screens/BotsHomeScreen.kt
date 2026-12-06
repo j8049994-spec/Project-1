@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.SmartToy
@@ -46,6 +47,7 @@ fun BotsHomeScreen(
     hasAnyKey: Boolean,
     onOpenBot: (Long) -> Unit,
     onOpenGroup: (Long) -> Unit,
+    onOpenParallel: () -> Unit,
     onCreateBot: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -54,6 +56,11 @@ fun BotsHomeScreen(
             TopAppBar(
                 title = { Text("PocketBot", fontWeight = FontWeight.Bold) },
                 actions = {
+                    if (bots.size >= 2) {
+                        IconButton(onClick = onOpenParallel) {
+                            Icon(Icons.Default.CompareArrows, contentDescription = "Parallel Scenarios")
+                        }
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Default.Key, contentDescription = "API Keys & Settings")
                     }
@@ -92,7 +99,7 @@ fun BotsHomeScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                "Tap here to paste your Venice AI, xAI (Grok), or OpenRouter key. Stored encrypted on your device.",
+                                "Tap here to pick from 14 providers (OpenAI, Claude, Gemini, xAI, Venice AI, OpenRouter, Groq, Ollama, and more).",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )

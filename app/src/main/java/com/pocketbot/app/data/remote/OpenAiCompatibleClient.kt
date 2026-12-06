@@ -1,8 +1,10 @@
 package com.pocketbot.app.data.remote
 
 import com.pocketbot.app.data.local.BotEntity
+import com.pocketbot.app.data.local.BotToolEntity
 import com.pocketbot.app.data.local.MemoryFactEntity
 import com.pocketbot.app.data.local.MessageEntity
+import com.pocketbot.app.domain.ProviderPresets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -21,11 +23,17 @@ data class ParsedPageSpec(
     val isHtml: Boolean
 )
 
+data class PendingToolCall(
+    val toolName: String,
+    val payload: String
+)
+
 data class BotCompletionResult(
     val replyText: String,
     val extractedMemories: List<String> = emptyList(),
     val pendingHttpUrl: String? = null,
     val openBrowserUrl: String? = null,
+    val pendingToolCall: PendingToolCall? = null,
     val savedPages: List<ParsedPageSpec> = emptyList(),
     val errorMessage: String? = null
 )
@@ -39,26 +47,99 @@ class OpenAiCompatibleClient {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    suspend fun testConnection(
+        providerId: String,
+        baseUrl: String,
+        apiKey: String,
+        model: String
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val cleanUrl = baseUrl.trim().trimEnd('/')
+        if (cleanUrl.isBlank()) return@withContext false to "Base URL is required."
+        val preset = ProviderPresets.byId(providerId)
+        if (apiKey.isBlank() && providerId != ProviderPresets.OLLAMA.id) {
+            return@withContext false to "Please paste an API key."
+        }
+
+        return@withContext try {
+            if (preset.isAnthropicNative) {
+                val payload = JSONObject()
+                    .put("model", model.ifBlank { preset.defaultModel })
+                    .put("max_tokens", 8)
+                    .put(
+                        "messages",
+                        JSONArray().put(
+                            JSONObject().put("role", "user").put("content", "Hi")
+                        )
+                    )
+                val req = Request.Builder()
+                    .url("$cleanUrl/messages")
+                    .addHeader("x-api-key", apiKey)
+                    .addHeader("anthropic-version", "2023-06-01")
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) true to "Connected to ${preset.displayName}!"
+                    else false to "Error ${resp.code}: ${resp.body?.string()?.take(180).orEmpty()}"
+                }
+            } else {
+                val req = Request.Builder()
+                    .url("$cleanUrl/models")
+                    .apply { if (apiKey.isNotBlank()) addHeader("Authorization", "Bearer $apiKey") }
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        true to "Connected to ${preset.displayName}!"
+                    } else if (resp.code == 404 || resp.code == 405) {
+                        // Some providers (e.g. Perplexity) don't expose /models; try a 1-token chat check
+                        val testBot = BotEntity(
+                            name = "Test",
+                            role = "Test",
+                            systemPrompt = "Reply OK",
+                            providerId = providerId,
+                            baseUrl = cleanUrl,
+                            model = model.ifBlank { preset.defaultModel }
+                        )
+                        val res = complete(testBot, apiKey, emptyList(), listOf(MessageEntity(botId = 0, role = "user", content = "OK")), emptyList())
+                        if (res.errorMessage == null) true to "Connected to ${preset.displayName}!"
+                        else false to res.errorMessage
+                    } else {
+                        false to "Error ${resp.code}: ${resp.body?.string()?.take(180).orEmpty()}"
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            false to "Connection failed: ${e.message ?: "Unknown error"}"
+        }
+    }
+
     suspend fun streamComplete(
         bot: BotEntity,
         apiKey: String,
         memories: List<MemoryFactEntity>,
         history: List<MessageEntity>,
+        tools: List<BotToolEntity> = emptyList(),
         extraSystemContext: String? = null,
         onDelta: (String) -> Unit
     ): BotCompletionResult = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) {
+        val preset = ProviderPresets.byId(bot.providerId)
+        if (apiKey.isBlank() && bot.providerId != ProviderPresets.OLLAMA.id) {
             return@withContext BotCompletionResult(
                 replyText = "",
-                errorMessage = "Missing API key for ${bot.providerId}. Tap the Key icon on Home to add your API key."
+                errorMessage = "Missing API key for ${preset.displayName}. Open Settings (Key icon) to add it."
             )
         }
 
-        val payload = buildPayload(bot, memories, history, extraSystemContext, stream = true)
+        if (preset.isAnthropicNative) {
+            return@withContext completeAnthropic(bot, apiKey, memories, history, tools, extraSystemContext)
+        }
+
+        val payload = buildOpenAiPayload(bot, memories, history, tools, extraSystemContext, stream = true)
         val endpoint = bot.baseUrl.trimEnd('/') + "/chat/completions"
         val request = Request.Builder()
             .url(endpoint)
-            .addHeader("Authorization", "Bearer $apiKey")
+            .apply { if (apiKey.isNotBlank()) addHeader("Authorization", "Bearer $apiKey") }
             .addHeader("Content-Type", "application/json")
             .addHeader("Accept", "text/event-stream")
             .post(payload.toString().toRequestBody(jsonMediaType))
@@ -107,13 +188,12 @@ class OpenAiCompatibleClient {
 
                 val rawContent = fullBuilder.toString().trim()
                 if (rawContent.isBlank()) {
-                    return@withContext complete(bot, apiKey, memories, history, extraSystemContext)
+                    return@withContext complete(bot, apiKey, memories, history, tools, extraSystemContext)
                 }
                 parseAssistantOutput(rawContent)
             }
         } catch (e: Exception) {
-            // Fallback to non-streaming if provider rejects SSE
-            complete(bot, apiKey, memories, history, extraSystemContext)
+            complete(bot, apiKey, memories, history, tools, extraSystemContext)
         }
     }
 
@@ -122,21 +202,27 @@ class OpenAiCompatibleClient {
         apiKey: String,
         memories: List<MemoryFactEntity>,
         history: List<MessageEntity>,
+        tools: List<BotToolEntity> = emptyList(),
         extraSystemContext: String? = null
     ): BotCompletionResult = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) {
+        val preset = ProviderPresets.byId(bot.providerId)
+        if (apiKey.isBlank() && bot.providerId != ProviderPresets.OLLAMA.id) {
             return@withContext BotCompletionResult(
                 replyText = "",
-                errorMessage = "Missing API key for ${bot.providerId}. Tap the Key icon on Home to add your API key."
+                errorMessage = "Missing API key for ${preset.displayName}. Open Settings (Key icon) to add it."
             )
         }
 
-        val payload = buildPayload(bot, memories, history, extraSystemContext, stream = false)
+        if (preset.isAnthropicNative) {
+            return@withContext completeAnthropic(bot, apiKey, memories, history, tools, extraSystemContext)
+        }
+
+        val payload = buildOpenAiPayload(bot, memories, history, tools, extraSystemContext, stream = false)
         val endpoint = bot.baseUrl.trimEnd('/') + "/chat/completions"
 
         val request = Request.Builder()
             .url(endpoint)
-            .addHeader("Authorization", "Bearer $apiKey")
+            .apply { if (apiKey.isNotBlank()) addHeader("Authorization", "Bearer $apiKey") }
             .addHeader("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
@@ -180,38 +266,113 @@ class OpenAiCompatibleClient {
         }
     }
 
-    private fun buildPayload(
+    private fun completeAnthropic(
         bot: BotEntity,
+        apiKey: String,
         memories: List<MemoryFactEntity>,
         history: List<MessageEntity>,
-        extraSystemContext: String?,
-        stream: Boolean
-    ): JSONObject {
-        val systemBuilder = StringBuilder()
-        systemBuilder.appendLine(bot.systemPrompt)
-        systemBuilder.appendLine()
-        systemBuilder.appendLine("Local Tools & Capabilities:")
-        systemBuilder.appendLine("- Save durable memory: `[SAVE_MEMORY: concise fact]`")
-        systemBuilder.appendLine("- Fetch a public URL (triggers user Approval Card): `[REQUEST_HTTP_GET: https://example.com]`")
-        systemBuilder.appendLine("- Open a URL in the in-app Bot Browser: `[OPEN_URL: https://example.com]`")
-        systemBuilder.appendLine("- Create a full-screen Page/Report/Dashboard: `[SAVE_PAGE: Page Title]` followed by a ```html ... ``` or ```markdown ... ``` block.")
-        if (!extraSystemContext.isNullOrBlank()) {
-            systemBuilder.appendLine()
-            systemBuilder.appendLine(extraSystemContext)
-        }
-        if (memories.isNotEmpty()) {
-            systemBuilder.appendLine()
-            systemBuilder.appendLine("Saved Memory:")
-            memories.take(25).forEach { mem ->
-                systemBuilder.appendLine("- ${mem.fact}")
+        tools: List<BotToolEntity>,
+        extraSystemContext: String?
+    ): BotCompletionResult {
+        val systemText = buildSystemPrompt(bot, memories, tools, extraSystemContext)
+        val messagesArray = JSONArray()
+        history.takeLast(24).forEach { msg ->
+            val mappedRole = when (msg.role) {
+                "user", "tool" -> "user"
+                "assistant" -> "assistant"
+                else -> null
+            }
+            if (mappedRole != null && msg.content.isNotBlank()) {
+                val text = if (msg.role == "tool") "[Tool Output]\n${msg.content}" else msg.content
+                messagesArray.put(JSONObject().put("role", mappedRole).put("content", text))
             }
         }
 
+        val payload = JSONObject()
+            .put("model", bot.model)
+            .put("max_tokens", 2048)
+            .put("system", systemText)
+            .put("messages", messagesArray)
+
+        val endpoint = bot.baseUrl.trimEnd('/') + "/messages"
+        val request = Request.Builder()
+            .url(endpoint)
+            .addHeader("x-api-key", apiKey)
+            .addHeader("anthropic-version", "2023-06-01")
+            .addHeader("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        return try {
+            client.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return BotCompletionResult(
+                        replyText = "",
+                        errorMessage = "Anthropic error (${response.code}): ${rawBody.take(250)}"
+                    )
+                }
+                val json = JSONObject(rawBody)
+                val contentArr = json.optJSONArray("content")
+                val text = contentArr?.optJSONObject(0)?.optString("text")?.trim().orEmpty()
+                if (text.isBlank()) {
+                    BotCompletionResult(replyText = "", errorMessage = "Empty response from ${bot.model}")
+                } else {
+                    parseAssistantOutput(text)
+                }
+            }
+        } catch (e: Exception) {
+            BotCompletionResult(replyText = "", errorMessage = "Network error: ${e.message}")
+        }
+    }
+
+    private fun buildSystemPrompt(
+        bot: BotEntity,
+        memories: List<MemoryFactEntity>,
+        tools: List<BotToolEntity>,
+        extraSystemContext: String?
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine(bot.systemPrompt)
+        sb.appendLine()
+        sb.appendLine("Local Tools & Capabilities:")
+        sb.appendLine("- Save durable memory: `[SAVE_MEMORY: concise fact]`")
+        sb.appendLine("- Fetch a public URL (triggers user Approval Card): `[REQUEST_HTTP_GET: https://example.com]`")
+        sb.appendLine("- Open a URL in the in-app Bot Browser: `[OPEN_URL: https://example.com]`")
+        sb.appendLine("- Create a full-screen Page/Report/Dashboard: `[SAVE_PAGE: Page Title]` followed by a ```html ... ``` or ```markdown ... ``` block.")
+        if (tools.isNotEmpty()) {
+            sb.appendLine("- Custom Webhook/API Tools (invoke with `[CALL_TOOL: tool_name | json_or_text_payload]`):")
+            tools.forEach { t ->
+                sb.appendLine("  * ${t.name} (${t.method} ${t.url}): ${t.description}")
+            }
+        }
+        if (!extraSystemContext.isNullOrBlank()) {
+            sb.appendLine()
+            sb.appendLine(extraSystemContext)
+        }
+        if (memories.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("Saved Memory:")
+            memories.take(25).forEach { mem ->
+                sb.appendLine("- ${mem.fact}")
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    private fun buildOpenAiPayload(
+        bot: BotEntity,
+        memories: List<MemoryFactEntity>,
+        history: List<MessageEntity>,
+        tools: List<BotToolEntity>,
+        extraSystemContext: String?,
+        stream: Boolean
+    ): JSONObject {
         val messagesArray = JSONArray()
         messagesArray.put(
             JSONObject()
                 .put("role", "system")
-                .put("content", systemBuilder.toString().trim())
+                .put("content", buildSystemPrompt(bot, memories, tools, extraSystemContext))
         )
 
         history.takeLast(24).forEach { msg ->
@@ -248,6 +409,15 @@ class OpenAiCompatibleClient {
         val openUrlRegex = Regex("""\[OPEN_URL:\s*(https?://[^\s\]]+)\]""")
         val openBrowserUrl = openUrlRegex.find(content)?.groupValues?.get(1)?.trim()
 
+        val toolRegex = Regex("""\[CALL_TOOL:\s*([^|\]]+?)(?:\s*\|\s*([^\]]*))?\]""")
+        val toolMatch = toolRegex.find(content)
+        val pendingTool = toolMatch?.let {
+            PendingToolCall(
+                toolName = it.groupValues[1].trim(),
+                payload = it.groupValues[2].trim()
+            )
+        }
+
         val pageBlockRegex = Regex("""\[SAVE_PAGE:\s*([^\]]+)\]\s*```(html|markdown|md)?\s*([\s\S]*?)```""", RegexOption.IGNORE_CASE)
         val savedPages = pageBlockRegex.findAll(content).map { match ->
             val title = match.groupValues[1].trim()
@@ -264,12 +434,14 @@ class OpenAiCompatibleClient {
             .replace(memoryRegex, "")
             .replace(httpRegex, "")
             .replace(openUrlRegex, "")
+            .replace(toolRegex, "")
             .replace(pageBlockRegex, "\n[Created Page: $1]\n")
             .trim()
             .ifBlank {
                 when {
                     pendingUrl != null -> "Requesting permission to fetch $pendingUrl."
                     openBrowserUrl != null -> "Ready to open $openBrowserUrl in Bot Browser."
+                    pendingTool != null -> "Requesting permission to run tool ${pendingTool.toolName}."
                     savedPages.isNotEmpty() -> "Created page: ${savedPages.first().title}"
                     else -> content
                 }
@@ -280,6 +452,7 @@ class OpenAiCompatibleClient {
             extractedMemories = memoriesFound,
             pendingHttpUrl = pendingUrl,
             openBrowserUrl = openBrowserUrl,
+            pendingToolCall = pendingTool,
             savedPages = savedPages
         )
     }
@@ -287,7 +460,7 @@ class OpenAiCompatibleClient {
     suspend fun fetchUrlPreview(url: String): String = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(url)
-            .addHeader("User-Agent", "PocketBot-Android/0.2")
+            .addHeader("User-Agent", "PocketBot-Android/0.3")
             .get()
             .build()
         return@withContext try {
@@ -303,6 +476,29 @@ class OpenAiCompatibleClient {
             }
         } catch (e: Exception) {
             "Failed to fetch $url: ${e.message}"
+        }
+    }
+
+    suspend fun executeWebhookTool(tool: BotToolEntity, payloadText: String): String = withContext(Dispatchers.IO) {
+        return@withContext try {
+            val builder = Request.Builder()
+                .url(tool.url)
+                .addHeader("User-Agent", "PocketBot-Android/0.3")
+            if (tool.method.equals("GET", ignoreCase = true)) {
+                builder.get()
+            } else {
+                val bodyJson = if (payloadText.trim().startsWith("{")) {
+                    payloadText.trim()
+                } else {
+                    JSONObject().put("input", payloadText).toString()
+                }
+                builder.post(bodyJson.toRequestBody(jsonMediaType))
+            }
+            client.newCall(builder.build()).execute().use { resp ->
+                "Tool '${tool.name}' HTTP ${resp.code}:\n${resp.body?.string()?.take(2000).orEmpty()}"
+            }
+        } catch (e: Exception) {
+            "Tool '${tool.name}' failed: ${e.message}"
         }
     }
 }

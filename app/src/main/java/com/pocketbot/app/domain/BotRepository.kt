@@ -7,6 +7,7 @@ import androidx.work.workDataOf
 import com.pocketbot.app.data.local.AppDatabase
 import com.pocketbot.app.data.local.BotEntity
 import com.pocketbot.app.data.local.BotPageEntity
+import com.pocketbot.app.data.local.BotToolEntity
 import com.pocketbot.app.data.local.GroupMessageEntity
 import com.pocketbot.app.data.local.GroupThreadEntity
 import com.pocketbot.app.data.local.MemoryFactEntity
@@ -16,7 +17,15 @@ import com.pocketbot.app.data.remote.BotCompletionResult
 import com.pocketbot.app.data.remote.OpenAiCompatibleClient
 import com.pocketbot.app.data.security.ApiKeyStore
 import com.pocketbot.app.worker.RoutineWorker
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+
+data class ParallelBotResponse(
+    val bot: BotEntity,
+    val responseText: String
+)
 
 class BotRepository(private val context: Context) {
     private val db = AppDatabase.getInstance(context)
@@ -29,6 +38,7 @@ class BotRepository(private val context: Context) {
     fun observeMemories(botId: Long): Flow<List<MemoryFactEntity>> = db.memoryDao().observeForBot(botId)
     fun observeRoutines(botId: Long): Flow<List<RoutineEntity>> = db.routineDao().observeForBot(botId)
     fun observePages(botId: Long): Flow<List<BotPageEntity>> = db.botPageDao().observeForBot(botId)
+    fun observeTools(botId: Long): Flow<List<BotToolEntity>> = db.botToolDao().observeForBot(botId)
 
     fun observeGroupThreads(): Flow<List<GroupThreadEntity>> = db.groupChatDao().observeThreads()
     fun observeGroupThread(threadId: Long): Flow<GroupThreadEntity?> = db.groupChatDao().observeThread(threadId)
@@ -37,6 +47,20 @@ class BotRepository(private val context: Context) {
     fun getApiKey(providerId: String): String = keyStore.getKey(providerId)
     fun saveApiKey(providerId: String, key: String) = keyStore.saveKey(providerId, key)
     fun hasApiKey(providerId: String): Boolean = keyStore.hasKey(providerId)
+
+    suspend fun testProviderConnection(
+        providerId: String,
+        baseUrl: String,
+        apiKey: String,
+        model: String
+    ): Pair<Boolean, String> = client.testConnection(providerId, baseUrl, apiKey, model)
+
+    suspend fun completeOnboardingWithProvider(preset: ProviderPreset, apiKey: String) {
+        if (apiKey.isNotBlank()) {
+            keyStore.saveKey(preset.id, apiKey)
+        }
+        AppDatabase.seedStarterBotsForProvider(db, preset)
+    }
 
     suspend fun saveBot(bot: BotEntity): Long {
         val now = System.currentTimeMillis()
@@ -48,13 +72,8 @@ class BotRepository(private val context: Context) {
         }
     }
 
-    suspend fun deleteBot(bot: BotEntity) {
-        db.botDao().delete(bot)
-    }
-
-    suspend fun clearChat(botId: Long) {
-        db.messageDao().clearForBot(botId)
-    }
+    suspend fun deleteBot(bot: BotEntity) = db.botDao().delete(bot)
+    suspend fun clearChat(botId: Long) = db.messageDao().clearForBot(botId)
 
     suspend fun addMemory(botId: Long, fact: String) {
         if (fact.isNotBlank()) {
@@ -62,9 +81,13 @@ class BotRepository(private val context: Context) {
         }
     }
 
-    suspend fun deleteMemory(fact: MemoryFactEntity) {
-        db.memoryDao().delete(fact)
+    suspend fun deleteMemory(fact: MemoryFactEntity) = db.memoryDao().delete(fact)
+
+    suspend fun saveTool(tool: BotToolEntity) {
+        db.botToolDao().insert(tool)
     }
+
+    suspend fun deleteTool(tool: BotToolEntity) = db.botToolDao().delete(tool)
 
     suspend fun saveRoutine(routine: RoutineEntity): Long {
         val id = db.routineDao().insert(routine)
@@ -106,85 +129,75 @@ class BotRepository(private val context: Context) {
         runStreamingCompletionForBot(bot) {}
     }
 
-    suspend fun sendMessage(
-        botId: Long,
-        userText: String,
-        onStreamingText: (String) -> Unit
-    ) {
+    suspend fun sendMessage(botId: Long, userText: String, onStreamingText: (String) -> Unit) {
         val bot = db.botDao().getById(botId) ?: return
         val trimmed = userText.trim()
         if (trimmed.isEmpty()) return
 
-        db.messageDao().insert(
-            MessageEntity(botId = botId, role = "user", content = trimmed)
-        )
+        db.messageDao().insert(MessageEntity(botId = botId, role = "user", content = trimmed))
         db.botDao().update(bot.copy(updatedAt = System.currentTimeMillis()))
-
         runStreamingCompletionForBot(bot, onStreamingText)
     }
 
-    suspend fun resolveApproval(
-        message: MessageEntity,
-        approved: Boolean,
-        onStreamingText: (String) -> Unit
-    ) {
+    suspend fun resolveApproval(message: MessageEntity, approved: Boolean, onStreamingText: (String) -> Unit) {
         val bot = db.botDao().getById(message.botId) ?: return
         val newStatus = if (approved) "approved" else "denied"
         db.messageDao().update(message.copy(approvalStatus = newStatus))
 
         if (!approved) {
             db.messageDao().insert(
-                MessageEntity(
-                    botId = bot.id,
-                    role = "system_info",
-                    content = "Action denied by user."
-                )
+                MessageEntity(botId = bot.id, role = "system_info", content = "Action denied by user.")
             )
             return
         }
 
-        val url = message.pendingActionPayload.orEmpty()
-        if (url.isNotBlank()) {
-            val preview = client.fetchUrlPreview(url)
-            db.messageDao().insert(
-                MessageEntity(
-                    botId = bot.id,
-                    role = "tool",
-                    content = preview
-                )
-            )
-            runStreamingCompletionForBot(bot, onStreamingText)
+        val payload = message.pendingActionPayload.orEmpty()
+        when (message.pendingActionType) {
+            "webhook_call" -> {
+                val parts = payload.split("|||", limit = 2)
+                val toolName = parts.getOrNull(0).orEmpty()
+                val toolBody = parts.getOrNull(1).orEmpty()
+                val tool = db.botToolDao().getForBot(bot.id)
+                    .firstOrNull { it.name.equals(toolName, ignoreCase = true) }
+                if (tool != null) {
+                    val result = client.executeWebhookTool(tool, toolBody)
+                    db.messageDao().insert(MessageEntity(botId = bot.id, role = "tool", content = result))
+                    runStreamingCompletionForBot(bot, onStreamingText)
+                }
+            }
+            else -> if (payload.isNotBlank()) {
+                val preview = client.fetchUrlPreview(payload)
+                db.messageDao().insert(MessageEntity(botId = bot.id, role = "tool", content = preview))
+                runStreamingCompletionForBot(bot, onStreamingText)
+            }
         }
     }
 
-    private suspend fun runStreamingCompletionForBot(
-        bot: BotEntity,
-        onStreamingText: (String) -> Unit
-    ) {
+    private suspend fun runStreamingCompletionForBot(bot: BotEntity, onStreamingText: (String) -> Unit) {
         val apiKey = keyStore.getKey(bot.providerId)
         val memories = db.memoryDao().getForBot(bot.id)
         val history = db.messageDao().getForBot(bot.id)
+        val tools = db.botToolDao().getForBot(bot.id)
 
         val result = client.streamComplete(
             bot = bot,
             apiKey = apiKey,
             memories = memories,
             history = history,
+            tools = tools,
             onDelta = onStreamingText
         )
         onStreamingText("")
-        handleCompletionResult(bot, result)
+        handleCompletionResult(bot, result, tools)
     }
 
-    private suspend fun handleCompletionResult(bot: BotEntity, result: BotCompletionResult) {
+    private suspend fun handleCompletionResult(
+        bot: BotEntity,
+        result: BotCompletionResult,
+        tools: List<BotToolEntity>
+    ) {
         if (result.errorMessage != null) {
-            db.messageDao().insert(
-                MessageEntity(
-                    botId = bot.id,
-                    role = "system_info",
-                    content = result.errorMessage
-                )
-            )
+            db.messageDao().insert(MessageEntity(botId = bot.id, role = "system_info", content = result.errorMessage))
             return
         }
 
@@ -194,30 +207,40 @@ class BotRepository(private val context: Context) {
 
         result.savedPages.forEach { page ->
             db.botPageDao().insert(
-                BotPageEntity(
-                    botId = bot.id,
-                    title = page.title,
-                    content = page.content,
-                    isHtml = page.isHtml
-                )
+                BotPageEntity(botId = bot.id, title = page.title, content = page.content, isHtml = page.isHtml)
             )
         }
 
-        db.messageDao().insert(
-            MessageEntity(
-                botId = bot.id,
-                role = "assistant",
-                content = result.replyText
-            )
-        )
+        db.messageDao().insert(MessageEntity(botId = bot.id, role = "assistant", content = result.replyText))
+
+        val pendingTool = result.pendingToolCall
+        if (pendingTool != null) {
+            val matched = tools.firstOrNull { it.name.equals(pendingTool.toolName, ignoreCase = true) }
+            if (matched != null) {
+                if (!matched.requiresApproval) {
+                    val toolResult = client.executeWebhookTool(matched, pendingTool.payload)
+                    db.messageDao().insert(MessageEntity(botId = bot.id, role = "tool", content = toolResult))
+                    runStreamingCompletionForBot(bot) {}
+                } else {
+                    db.messageDao().insert(
+                        MessageEntity(
+                            botId = bot.id,
+                            role = "approval",
+                            content = "Allow ${bot.name} to run '${matched.name}' (${matched.method} ${matched.url})?",
+                            approvalStatus = "pending",
+                            pendingActionType = "webhook_call",
+                            pendingActionPayload = "${matched.name}|||${pendingTool.payload}"
+                        )
+                    )
+                }
+            }
+        }
 
         val urlToFetch = result.pendingHttpUrl ?: result.openBrowserUrl
         if (!urlToFetch.isNullOrBlank()) {
             if (bot.autoApproveReadOnly && result.pendingHttpUrl != null) {
                 val preview = client.fetchUrlPreview(urlToFetch)
-                db.messageDao().insert(
-                    MessageEntity(botId = bot.id, role = "tool", content = preview)
-                )
+                db.messageDao().insert(MessageEntity(botId = bot.id, role = "tool", content = preview))
                 runStreamingCompletionForBot(bot) {}
             } else {
                 db.messageDao().insert(
@@ -234,12 +257,21 @@ class BotRepository(private val context: Context) {
         }
     }
 
-    suspend fun createGroupThread(title: String, botIds: List<Long>): Long {
-        val thread = GroupThreadEntity(
-            title = title.trim().ifBlank { "Team Room" },
-            botIdsCsv = botIds.joinToString(",")
-        )
-        return db.groupChatDao().insertThread(thread)
+    suspend fun runParallelScenario(botIds: List<Long>, prompt: String): List<ParallelBotResponse> = coroutineScope {
+        val allBots = db.botDao().getAll().filter { it.id in botIds }
+        allBots.map { bot ->
+            async {
+                val apiKey = keyStore.getKey(bot.providerId)
+                val memories = db.memoryDao().getForBot(bot.id)
+                val res = client.complete(
+                    bot = bot,
+                    apiKey = apiKey,
+                    memories = memories,
+                    history = listOf(MessageEntity(botId = bot.id, role = "user", content = prompt))
+                )
+                ParallelBotResponse(bot, res.errorMessage ?: res.replyText)
+            }
+        }.awaitAll()
     }
 
     suspend fun sendGroupMessage(threadId: Long, userText: String) {
@@ -248,12 +280,7 @@ class BotRepository(private val context: Context) {
         if (trimmed.isEmpty()) return
 
         db.groupChatDao().insertMessage(
-            GroupMessageEntity(
-                threadId = threadId,
-                senderName = "You",
-                senderBotId = null,
-                content = trimmed
-            )
+            GroupMessageEntity(threadId = threadId, senderName = "You", senderBotId = null, content = trimmed)
         )
         db.groupChatDao().updateThread(thread.copy(updatedAt = System.currentTimeMillis()))
 
@@ -261,10 +288,7 @@ class BotRepository(private val context: Context) {
         val memberIds = thread.botIdsCsv.split(",").mapNotNull { it.trim().toLongOrNull() }.toSet()
         val roomBots = allBots.filter { it.id in memberIds }
 
-        // If user @mentions specific bot(s), only those reply; otherwise all room bots collaborate sequentially
-        val mentioned = roomBots.filter { bot ->
-            trimmed.contains("@${bot.name}", ignoreCase = true)
-        }
+        val mentioned = roomBots.filter { bot -> trimmed.contains("@${bot.name}", ignoreCase = true) }
         val responders = mentioned.ifEmpty { roomBots }
 
         for (bot in responders) {
@@ -287,12 +311,7 @@ class BotRepository(private val context: Context) {
             )
             val reply = result.errorMessage ?: result.replyText
             db.groupChatDao().insertMessage(
-                GroupMessageEntity(
-                    threadId = threadId,
-                    senderName = bot.name,
-                    senderBotId = bot.id,
-                    content = reply
-                )
+                GroupMessageEntity(threadId = threadId, senderName = bot.name, senderBotId = bot.id, content = reply)
             )
         }
     }

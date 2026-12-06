@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketbot.app.data.local.BotEntity
 import com.pocketbot.app.data.local.BotPageEntity
+import com.pocketbot.app.data.local.BotToolEntity
 import com.pocketbot.app.data.local.GroupMessageEntity
 import com.pocketbot.app.data.local.GroupThreadEntity
 import com.pocketbot.app.data.local.MemoryFactEntity
@@ -13,6 +14,8 @@ import com.pocketbot.app.data.local.RoutineEntity
 import com.pocketbot.app.domain.BotRepository
 import com.pocketbot.app.domain.EntitlementRepository
 import com.pocketbot.app.domain.LocalByokEntitlementRepository
+import com.pocketbot.app.domain.ParallelBotResponse
+import com.pocketbot.app.domain.ProviderPreset
 import com.pocketbot.app.domain.ProviderPresets
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,21 +41,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _streamingText = MutableStateFlow("")
     val streamingText: StateFlow<String> = _streamingText.asStateFlow()
 
+    private val _parallelResults = MutableStateFlow<List<ParallelBotResponse>>(emptyList())
+    val parallelResults: StateFlow<List<ParallelBotResponse>> = _parallelResults.asStateFlow()
+
     fun observeBot(botId: Long): Flow<BotEntity?> = repo.observeBot(botId)
     fun observeMessages(botId: Long): Flow<List<MessageEntity>> = repo.observeMessages(botId)
     fun observeMemories(botId: Long): Flow<List<MemoryFactEntity>> = repo.observeMemories(botId)
     fun observeRoutines(botId: Long): Flow<List<RoutineEntity>> = repo.observeRoutines(botId)
     fun observePages(botId: Long): Flow<List<BotPageEntity>> = repo.observePages(botId)
+    fun observeTools(botId: Long): Flow<List<BotToolEntity>> = repo.observeTools(botId)
 
     fun observeGroupThread(threadId: Long): Flow<GroupThreadEntity?> = repo.observeGroupThread(threadId)
     fun observeGroupMessages(threadId: Long): Flow<List<GroupMessageEntity>> = repo.observeGroupMessages(threadId)
 
     fun getApiKey(providerId: String): String = repo.getApiKey(providerId)
-    fun saveApiKey(providerId: String, key: String) = repo.saveKeyIfNeeded(providerId, key)
+    fun saveApiKey(providerId: String, key: String) = repo.saveApiKey(providerId, key)
     fun hasAnyKey(): Boolean = ProviderPresets.ALL.any { repo.hasApiKey(it.id) }
 
-    private fun BotRepository.saveKeyIfNeeded(providerId: String, key: String) {
-        saveApiKey(providerId, key)
+    suspend fun testConnection(
+        providerId: String,
+        baseUrl: String,
+        apiKey: String,
+        model: String
+    ): Pair<Boolean, String> = repo.testProviderConnection(providerId, baseUrl, apiKey, model)
+
+    fun completeOnboarding(preset: ProviderPreset, apiKey: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            repo.completeOnboardingWithProvider(preset, apiKey)
+            onDone()
+        }
     }
 
     fun sendMessage(botId: Long, text: String) {
@@ -61,9 +78,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isSending.value = true
             _streamingText.value = ""
             try {
-                repo.sendMessage(botId, text) { partial ->
-                    _streamingText.value = partial
-                }
+                repo.sendMessage(botId, text) { partial -> _streamingText.value = partial }
             } finally {
                 _streamingText.value = ""
                 _isSending.value = false
@@ -76,9 +91,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isSending.value = true
             _streamingText.value = ""
             try {
-                repo.resolveApproval(message, approved) { partial ->
-                    _streamingText.value = partial
-                }
+                repo.resolveApproval(message, approved) { partial -> _streamingText.value = partial }
             } finally {
                 _streamingText.value = ""
                 _isSending.value = false
@@ -123,6 +136,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.deleteMemory(fact) }
     }
 
+    fun saveTool(tool: BotToolEntity) {
+        viewModelScope.launch { repo.saveTool(tool) }
+    }
+
+    fun deleteTool(tool: BotToolEntity) {
+        viewModelScope.launch { repo.deleteTool(tool) }
+    }
+
     fun saveRoutine(routine: RoutineEntity) {
         viewModelScope.launch { repo.saveRoutine(routine) }
     }
@@ -140,15 +161,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun getPage(pageId: Long): BotPageEntity? = repo.getPage(pageId)
-
     fun deletePage(page: BotPageEntity) {
         viewModelScope.launch { repo.deletePage(page) }
     }
 
-    fun createGroupThread(title: String, botIds: List<Long>, onCreated: (Long) -> Unit) {
+    fun runParallelScenario(botIds: List<Long>, prompt: String) {
+        if (_isSending.value) return
         viewModelScope.launch {
-            val id = repo.createGroupThread(title, botIds)
-            onCreated(id)
+            _isSending.value = true
+            _parallelResults.value = emptyList()
+            try {
+                _parallelResults.value = repo.runParallelScenario(botIds, prompt)
+            } finally {
+                _isSending.value = false
+            }
         }
     }
 

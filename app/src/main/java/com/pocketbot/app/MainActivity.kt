@@ -20,13 +20,16 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.pocketbot.app.data.local.BotPageEntity
+import com.pocketbot.app.domain.ProviderPresets
 import com.pocketbot.app.ui.MainViewModel
 import com.pocketbot.app.ui.screens.BotBrowserScreen
 import com.pocketbot.app.ui.screens.BotChatScreen
 import com.pocketbot.app.ui.screens.BotEditorScreen
 import com.pocketbot.app.ui.screens.BotsHomeScreen
 import com.pocketbot.app.ui.screens.GroupChatScreen
+import com.pocketbot.app.ui.screens.OnboardingWizardScreen
 import com.pocketbot.app.ui.screens.PageViewerScreen
+import com.pocketbot.app.ui.screens.ParallelCompareScreen
 import com.pocketbot.app.ui.screens.SettingsScreen
 import com.pocketbot.app.ui.theme.PocketBotTheme
 
@@ -52,10 +55,30 @@ class MainActivity : ComponentActivity() {
                 val groupThreads by vm.groupThreads.collectAsState()
                 val isSending by vm.isSending.collectAsState()
                 val streamingText by vm.streamingText.collectAsState()
+                val parallelResults by vm.parallelResults.collectAsState()
 
-                val startDestination = if (initialBotId > 0L) "chat/$initialBotId" else "home"
+                val startDestination = when {
+                    initialBotId > 0L -> "chat/$initialBotId"
+                    !vm.hasAnyKey() && bots.isEmpty() -> "onboarding"
+                    else -> "home"
+                }
 
                 NavHost(navController = navController, startDestination = startDestination) {
+                    composable("onboarding") {
+                        OnboardingWizardScreen(
+                            onTestConnection = { pid, url, key, model ->
+                                vm.testConnection(pid, url, key, model)
+                            },
+                            onComplete = { preset, apiKey ->
+                                vm.completeOnboarding(preset, apiKey) {
+                                    navController.navigate("home") {
+                                        popUpTo("onboarding") { inclusive = true }
+                                    }
+                                }
+                            }
+                        )
+                    }
+
                     composable("home") {
                         BotsHomeScreen(
                             bots = bots,
@@ -63,8 +86,19 @@ class MainActivity : ComponentActivity() {
                             hasAnyKey = vm.hasAnyKey(),
                             onOpenBot = { id -> navController.navigate("chat/$id") },
                             onOpenGroup = { threadId -> navController.navigate("group/$threadId") },
+                            onOpenParallel = { navController.navigate("parallel") },
                             onCreateBot = { navController.navigate("editor/0") },
                             onOpenSettings = { navController.navigate("settings") }
+                        )
+                    }
+
+                    composable("parallel") {
+                        ParallelCompareScreen(
+                            bots = bots,
+                            results = parallelResults,
+                            isRunning = isSending,
+                            onBack = { navController.popBackStack() },
+                            onRunParallel = { ids, prompt -> vm.runParallelScenario(ids, prompt) }
                         )
                     }
 
@@ -78,6 +112,7 @@ class MainActivity : ComponentActivity() {
                         val memories by vm.observeMemories(botId).collectAsState(initial = emptyList())
                         val routines by vm.observeRoutines(botId).collectAsState(initial = emptyList())
                         val pages by vm.observePages(botId).collectAsState(initial = emptyList())
+                        val tools by vm.observeTools(botId).collectAsState(initial = emptyList())
 
                         BotChatScreen(
                             bot = bot,
@@ -85,10 +120,12 @@ class MainActivity : ComponentActivity() {
                             memories = memories,
                             routines = routines,
                             pages = pages,
+                            tools = tools,
                             isSending = isSending,
                             streamingText = streamingText,
                             onBack = { navController.popBackStack() },
                             onEditBot = { navController.navigate("editor/$botId") },
+                            onClearChat = { vm.clearChat(botId) },
                             onOpenBrowser = { url ->
                                 navController.navigate("browser/$botId?url=${Uri.encode(url)}")
                             },
@@ -101,7 +138,9 @@ class MainActivity : ComponentActivity() {
                             onToggleRoutine = { routine, enabled -> vm.toggleRoutine(routine, enabled) },
                             onRunRoutineNow = { routine -> vm.runRoutineNow(routine) },
                             onDeleteRoutine = { routine -> vm.deleteRoutine(routine) },
-                            onDeletePage = { page -> vm.deletePage(page) }
+                            onDeletePage = { page -> vm.deletePage(page) },
+                            onSaveTool = { tool -> vm.saveTool(tool) },
+                            onDeleteTool = { tool -> vm.deleteTool(tool) }
                         )
                     }
 
@@ -132,10 +171,7 @@ class MainActivity : ComponentActivity() {
                         val pageId = entry.arguments?.getLong("pageId") ?: 0L
                         var page by remember { mutableStateOf<BotPageEntity?>(null) }
                         LaunchedEffect(pageId) { page = vm.getPage(pageId) }
-                        PageViewerScreen(
-                            page = page,
-                            onBack = { navController.popBackStack() }
-                        )
+                        PageViewerScreen(page = page, onBack = { navController.popBackStack() })
                     }
 
                     composable(
@@ -162,16 +198,16 @@ class MainActivity : ComponentActivity() {
                         val existingBot = if (botId > 0L) {
                             vm.observeBot(botId).collectAsState(initial = null).value
                         } else null
+                        val activeProviderId = bots.firstOrNull()?.providerId ?: ProviderPresets.OPENAI.id
 
                         BotEditorScreen(
                             existingBot = existingBot,
+                            defaultProviderId = activeProviderId,
                             onBack = { navController.popBackStack() },
                             onSave = { updated ->
                                 vm.saveBot(updated) { savedId ->
                                     navController.popBackStack()
-                                    if (botId == 0L) {
-                                        navController.navigate("chat/$savedId")
-                                    }
+                                    if (botId == 0L) navController.navigate("chat/$savedId")
                                 }
                             },
                             onDelete = if (existingBot != null) {
@@ -189,6 +225,9 @@ class MainActivity : ComponentActivity() {
                             planLabel = vm.entitlements.getPlanLabel(),
                             getApiKey = { vm.getApiKey(it) },
                             onSaveApiKey = { id, key -> vm.saveApiKey(id, key) },
+                            onTestConnection = { pid, url, key, model ->
+                                vm.testConnection(pid, url, key, model)
+                            },
                             onBack = { navController.popBackStack() }
                         )
                     }
