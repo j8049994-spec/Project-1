@@ -5,6 +5,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.pocketbot.app.data.local.AppDatabase
+import com.pocketbot.app.data.local.AuditLogEntity
 import com.pocketbot.app.data.local.BotEntity
 import com.pocketbot.app.data.local.BotPageEntity
 import com.pocketbot.app.data.local.BotToolEntity
@@ -39,6 +40,7 @@ class BotRepository(private val context: Context) {
     fun observeRoutines(botId: Long): Flow<List<RoutineEntity>> = db.routineDao().observeForBot(botId)
     fun observePages(botId: Long): Flow<List<BotPageEntity>> = db.botPageDao().observeForBot(botId)
     fun observeTools(botId: Long): Flow<List<BotToolEntity>> = db.botToolDao().observeForBot(botId)
+    fun observeAuditLogs(botId: Long): Flow<List<AuditLogEntity>> = db.auditLogDao().observeForBot(botId)
 
     fun observeGroupThreads(): Flow<List<GroupThreadEntity>> = db.groupChatDao().observeThreads()
     fun observeGroupThread(threadId: Long): Flow<GroupThreadEntity?> = db.groupChatDao().observeThread(threadId)
@@ -62,6 +64,36 @@ class BotRepository(private val context: Context) {
         AppDatabase.seedStarterBotsForProvider(db, preset)
     }
 
+    suspend fun createConversationalBot(fallbackProviderId: String): Long {
+        val existingBots = db.botDao().getAll()
+        val activePresetId = existingBots.firstOrNull()?.providerId
+            ?: ProviderPresets.ALL.firstOrNull { keyStore.hasKey(it.id) }?.id
+            ?: fallbackProviderId
+        val preset = ProviderPresets.byId(activePresetId)
+
+        val newBotId = db.botDao().insert(
+            BotEntity(
+                name = "New Teammate",
+                role = "Setting up in chat...",
+                systemPrompt = "You are a helpful AI teammate.",
+                providerId = preset.id,
+                baseUrl = existingBots.firstOrNull()?.baseUrl ?: preset.defaultBaseUrl,
+                model = existingBots.firstOrNull()?.model ?: preset.defaultModel,
+                isSetupPending = true
+            )
+        )
+
+        db.messageDao().insert(
+            MessageEntity(
+                botId = newBotId,
+                role = "assistant",
+                content = "Hey! I'm your new teammate. What should we call me, and what job do you want me to handle for you? (For example: daily research briefs, outreach drafts, tracking expenses, or watching a webpage.)"
+            )
+        )
+        logAudit(newBotId, "bot_created", "Started conversational bot setup")
+        return newBotId
+    }
+
     suspend fun saveBot(bot: BotEntity): Long {
         val now = System.currentTimeMillis()
         return if (bot.id == 0L) {
@@ -78,6 +110,7 @@ class BotRepository(private val context: Context) {
     suspend fun addMemory(botId: Long, fact: String) {
         if (fact.isNotBlank()) {
             db.memoryDao().insert(MemoryFactEntity(botId = botId, fact = fact.trim()))
+            logAudit(botId, "memory_saved", fact.trim())
         }
     }
 
@@ -85,6 +118,7 @@ class BotRepository(private val context: Context) {
 
     suspend fun saveTool(tool: BotToolEntity) {
         db.botToolDao().insert(tool)
+        logAudit(tool.botId, "tool_added", "${tool.name} (${tool.method})")
     }
 
     suspend fun deleteTool(tool: BotToolEntity) = db.botToolDao().delete(tool)
@@ -93,6 +127,7 @@ class BotRepository(private val context: Context) {
         val id = db.routineDao().insert(routine)
         val saved = routine.copy(id = if (routine.id == 0L) id else routine.id)
         RoutineWorker.schedule(context, saved)
+        logAudit(routine.botId, "routine_scheduled", "${routine.title} (every ${routine.intervalHours}h)")
         return saved.id
     }
 
@@ -103,6 +138,7 @@ class BotRepository(private val context: Context) {
     }
 
     suspend fun runRoutineNow(routine: RoutineEntity) {
+        logAudit(routine.botId, "routine_run", "Triggered '${routine.title}' manually")
         val request = OneTimeWorkRequestBuilder<RoutineWorker>()
             .setInputData(workDataOf(RoutineWorker.KEY_ROUTINE_ID to routine.id))
             .build()
@@ -126,7 +162,8 @@ class BotRepository(private val context: Context) {
                 content = "Browser snapshot from $url:\n${pageText.take(3000)}"
             )
         )
-        runStreamingCompletionForBot(bot) {}
+        logAudit(botId, "browser_handoff", "Read page snapshot from $url")
+        runStreamingCompletionForBot(bot, depth = 0) {}
     }
 
     suspend fun sendMessage(botId: Long, userText: String, onStreamingText: (String) -> Unit) {
@@ -136,7 +173,7 @@ class BotRepository(private val context: Context) {
 
         db.messageDao().insert(MessageEntity(botId = botId, role = "user", content = trimmed))
         db.botDao().update(bot.copy(updatedAt = System.currentTimeMillis()))
-        runStreamingCompletionForBot(bot, onStreamingText)
+        runStreamingCompletionForBot(bot, depth = 0, onStreamingText = onStreamingText)
     }
 
     suspend fun resolveApproval(message: MessageEntity, approved: Boolean, onStreamingText: (String) -> Unit) {
@@ -145,12 +182,14 @@ class BotRepository(private val context: Context) {
         db.messageDao().update(message.copy(approvalStatus = newStatus))
 
         if (!approved) {
+            logAudit(bot.id, "approval_denied", message.content)
             db.messageDao().insert(
                 MessageEntity(botId = bot.id, role = "system_info", content = "Action denied by user.")
             )
             return
         }
 
+        logAudit(bot.id, "approval_granted", message.content)
         val payload = message.pendingActionPayload.orEmpty()
         when (message.pendingActionType) {
             "webhook_call" -> {
@@ -162,65 +201,162 @@ class BotRepository(private val context: Context) {
                 if (tool != null) {
                     val result = client.executeWebhookTool(tool, toolBody)
                     db.messageDao().insert(MessageEntity(botId = bot.id, role = "tool", content = result))
-                    runStreamingCompletionForBot(bot, onStreamingText)
+                    runStreamingCompletionForBot(bot, depth = 0, onStreamingText = onStreamingText)
                 }
             }
             else -> if (payload.isNotBlank()) {
                 val preview = client.fetchUrlPreview(payload)
                 db.messageDao().insert(MessageEntity(botId = bot.id, role = "tool", content = preview))
-                runStreamingCompletionForBot(bot, onStreamingText)
+                runStreamingCompletionForBot(bot, depth = 0, onStreamingText = onStreamingText)
             }
         }
     }
 
-    private suspend fun runStreamingCompletionForBot(bot: BotEntity, onStreamingText: (String) -> Unit) {
-        val apiKey = keyStore.getKey(bot.providerId)
-        val memories = db.memoryDao().getForBot(bot.id)
-        val history = db.messageDao().getForBot(bot.id)
-        val tools = db.botToolDao().getForBot(bot.id)
+    private suspend fun runStreamingCompletionForBot(
+        bot: BotEntity,
+        depth: Int,
+        onStreamingText: (String) -> Unit
+    ) {
+        if (depth > 2) return
+        val freshBot = db.botDao().getById(bot.id) ?: bot
+        val apiKey = keyStore.getKey(freshBot.providerId)
+        val memories = db.memoryDao().getForBot(freshBot.id)
+        val history = db.messageDao().getForBot(freshBot.id)
+        val tools = db.botToolDao().getForBot(freshBot.id)
+        val peers = db.botDao().getAll().filter { it.id != freshBot.id }.map { it.name }
 
         val result = client.streamComplete(
-            bot = bot,
+            bot = freshBot,
             apiKey = apiKey,
             memories = memories,
             history = history,
             tools = tools,
+            peerBotNames = peers,
             onDelta = onStreamingText
         )
         onStreamingText("")
-        handleCompletionResult(bot, result, tools)
+        handleCompletionResult(freshBot, result, tools, depth, onStreamingText)
     }
 
     private suspend fun handleCompletionResult(
         bot: BotEntity,
         result: BotCompletionResult,
-        tools: List<BotToolEntity>
+        tools: List<BotToolEntity>,
+        depth: Int,
+        onStreamingText: (String) -> Unit
     ) {
         if (result.errorMessage != null) {
             db.messageDao().insert(MessageEntity(botId = bot.id, role = "system_info", content = result.errorMessage))
             return
         }
 
-        result.extractedMemories.forEach { fact ->
-            db.memoryDao().insert(MemoryFactEntity(botId = bot.id, fact = fact))
+        // 1. Conversational self-configuration
+        result.botConfig?.let { cfg ->
+            val updated = bot.copy(
+                name = cfg.name,
+                role = cfg.role,
+                systemPrompt = cfg.systemPrompt,
+                isSetupPending = false,
+                updatedAt = System.currentTimeMillis()
+            )
+            db.botDao().update(updated)
+            logAudit(bot.id, "bot_configured", "Configured as ${cfg.name} (${cfg.role})")
+            db.messageDao().insert(
+                MessageEntity(
+                    botId = bot.id,
+                    role = "system_info",
+                    content = "Configured teammate: ${cfg.name} • ${cfg.role}"
+                )
+            )
         }
 
+        // 2. Memories
+        result.extractedMemories.forEach { fact ->
+            db.memoryDao().insert(MemoryFactEntity(botId = bot.id, fact = fact))
+            logAudit(bot.id, "memory_saved", fact)
+        }
+
+        // 3. Routines created conversationally
+        result.createdRoutines.forEach { r ->
+            val id = db.routineDao().insert(
+                RoutineEntity(
+                    botId = bot.id,
+                    title = r.title,
+                    prompt = r.prompt,
+                    intervalHours = r.intervalHours,
+                    enabled = true
+                )
+            )
+            RoutineWorker.schedule(
+                context,
+                RoutineEntity(id = id, botId = bot.id, title = r.title, prompt = r.prompt, intervalHours = r.intervalHours, enabled = true)
+            )
+            logAudit(bot.id, "routine_scheduled", "${r.title} (every ${r.intervalHours}h)")
+            db.messageDao().insert(
+                MessageEntity(
+                    botId = bot.id,
+                    role = "system_info",
+                    content = "Scheduled routine: ${r.title} (every ${r.intervalHours}h)"
+                )
+            )
+        }
+
+        // 4. Pages
         result.savedPages.forEach { page ->
             db.botPageDao().insert(
                 BotPageEntity(botId = bot.id, title = page.title, content = page.content, isHtml = page.isHtml)
             )
+            logAudit(bot.id, "page_created", page.title)
         }
 
+        // 5. Assistant message
         db.messageDao().insert(MessageEntity(botId = bot.id, role = "assistant", content = result.replyText))
 
+        // 6. Peer-bot delegation (multi-step local handoff)
+        result.delegation?.let { del ->
+            val peer = db.botDao().getAll().firstOrNull {
+                it.id != bot.id && it.name.equals(del.targetBotName, ignoreCase = true)
+            }
+            if (peer != null) {
+                logAudit(bot.id, "delegated", "Delegated to ${peer.name}: ${del.task}")
+                db.messageDao().insert(
+                    MessageEntity(
+                        botId = bot.id,
+                        role = "system_info",
+                        content = "Delegated subtask to ${peer.name}: ${del.task}"
+                    )
+                )
+                val peerKey = keyStore.getKey(peer.providerId)
+                val peerMem = db.memoryDao().getForBot(peer.id)
+                val peerRes = client.complete(
+                    bot = peer,
+                    apiKey = peerKey,
+                    memories = peerMem,
+                    history = listOf(MessageEntity(botId = peer.id, role = "user", content = del.task))
+                )
+                db.messageDao().insert(
+                    MessageEntity(
+                        botId = bot.id,
+                        role = "tool",
+                        content = "[Response from ${peer.name}]:\n${peerRes.errorMessage ?: peerRes.replyText}"
+                    )
+                )
+                runStreamingCompletionForBot(bot, depth + 1, onStreamingText)
+                return
+            }
+        }
+
+        // 7. Custom Webhook Tool
         val pendingTool = result.pendingToolCall
         if (pendingTool != null) {
             val matched = tools.firstOrNull { it.name.equals(pendingTool.toolName, ignoreCase = true) }
             if (matched != null) {
                 if (!matched.requiresApproval) {
                     val toolResult = client.executeWebhookTool(matched, pendingTool.payload)
+                    logAudit(bot.id, "tool_run", "${matched.name} auto-executed")
                     db.messageDao().insert(MessageEntity(botId = bot.id, role = "tool", content = toolResult))
-                    runStreamingCompletionForBot(bot) {}
+                    runStreamingCompletionForBot(bot, depth + 1, onStreamingText)
+                    return
                 } else {
                     db.messageDao().insert(
                         MessageEntity(
@@ -236,12 +372,14 @@ class BotRepository(private val context: Context) {
             }
         }
 
+        // 8. HTTP / Browser request
         val urlToFetch = result.pendingHttpUrl ?: result.openBrowserUrl
         if (!urlToFetch.isNullOrBlank()) {
             if (bot.autoApproveReadOnly && result.pendingHttpUrl != null) {
                 val preview = client.fetchUrlPreview(urlToFetch)
+                logAudit(bot.id, "http_get", "Auto-fetched $urlToFetch")
                 db.messageDao().insert(MessageEntity(botId = bot.id, role = "tool", content = preview))
-                runStreamingCompletionForBot(bot) {}
+                runStreamingCompletionForBot(bot, depth + 1, onStreamingText)
             } else {
                 db.messageDao().insert(
                     MessageEntity(
@@ -255,6 +393,12 @@ class BotRepository(private val context: Context) {
                 )
             }
         }
+    }
+
+    private suspend fun logAudit(botId: Long, actionType: String, summary: String) {
+        db.auditLogDao().insert(
+            AuditLogEntity(botId = botId, actionType = actionType, summary = summary)
+        )
     }
 
     suspend fun runParallelScenario(botIds: List<Long>, prompt: String): List<ParallelBotResponse> = coroutineScope {

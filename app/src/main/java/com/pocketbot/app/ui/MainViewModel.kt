@@ -3,6 +3,7 @@ package com.pocketbot.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.pocketbot.app.data.local.AuditLogEntity
 import com.pocketbot.app.data.local.BotEntity
 import com.pocketbot.app.data.local.BotPageEntity
 import com.pocketbot.app.data.local.BotToolEntity
@@ -50,6 +51,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun observeRoutines(botId: Long): Flow<List<RoutineEntity>> = repo.observeRoutines(botId)
     fun observePages(botId: Long): Flow<List<BotPageEntity>> = repo.observePages(botId)
     fun observeTools(botId: Long): Flow<List<BotToolEntity>> = repo.observeTools(botId)
+    fun observeAuditLogs(botId: Long): Flow<List<AuditLogEntity>> = repo.observeAuditLogs(botId)
 
     fun observeGroupThread(threadId: Long): Flow<GroupThreadEntity?> = repo.observeGroupThread(threadId)
     fun observeGroupMessages(threadId: Long): Flow<List<GroupMessageEntity>> = repo.observeGroupMessages(threadId)
@@ -69,6 +71,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repo.completeOnboardingWithProvider(preset, apiKey)
             onDone()
+        }
+    }
+
+    fun createConversationalBot(onCreated: (Long) -> Unit) {
+        viewModelScope.launch {
+            val id = repo.createConversationalBot(ProviderPresets.OPENAI.id)
+            onCreated(id)
         }
     }
 

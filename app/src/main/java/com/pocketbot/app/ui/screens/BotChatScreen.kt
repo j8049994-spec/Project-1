@@ -7,6 +7,7 @@ import android.speech.tts.TextToSpeech
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -73,12 +77,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.pocketbot.app.data.local.AuditLogEntity
 import com.pocketbot.app.data.local.BotEntity
 import com.pocketbot.app.data.local.BotPageEntity
 import com.pocketbot.app.data.local.BotToolEntity
 import com.pocketbot.app.data.local.MemoryFactEntity
 import com.pocketbot.app.data.local.MessageEntity
 import com.pocketbot.app.data.local.RoutineEntity
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -90,6 +97,7 @@ fun BotChatScreen(
     routines: List<RoutineEntity>,
     pages: List<BotPageEntity>,
     tools: List<BotToolEntity>,
+    auditLogs: List<AuditLogEntity>,
     isSending: Boolean,
     streamingText: String,
     onBack: () -> Unit,
@@ -116,6 +124,7 @@ fun BotChatScreen(
     var showRoutinesSheet by remember { mutableStateOf(false) }
     var showPagesSheet by remember { mutableStateOf(false) }
     var showToolsSheet by remember { mutableStateOf(false) }
+    var showAuditSheet by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
     var voiceReplyEnabled by remember { mutableStateOf(false) }
     var lastSpokenId by remember { mutableStateOf(-1L) }
@@ -167,7 +176,7 @@ fun BotChatScreen(
                         Text(bot?.name ?: "Bot", fontWeight = FontWeight.SemiBold)
                         if (bot != null) {
                             Text(
-                                bot.model,
+                                if (bot.isSetupPending) "Setting up in chat..." else bot.model,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -214,6 +223,11 @@ fun BotChatScreen(
                                 onClick = { showOverflow = false; showToolsSheet = true }
                             )
                             DropdownMenuItem(
+                                text = { Text("Activity & Audit Log") },
+                                leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
+                                onClick = { showOverflow = false; showAuditSheet = true }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Edit Bot") },
                                 leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                                 onClick = { showOverflow = false; onEditBot() }
@@ -233,6 +247,28 @@ fun BotChatScreen(
                 Column {
                     if (isSending) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    if (bot != null && !bot.isSetupPending) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AssistChip(
+                                onClick = { inputText = "Turn this into a daily scheduled routine." },
+                                label = { Text("Make Routine") }
+                            )
+                            AssistChip(
+                                onClick = { inputText = "Save your last answer as a clean HTML Page." },
+                                label = { Text("Save as Page") }
+                            )
+                            AssistChip(
+                                onClick = { inputText = "Remember this preference about how I like things done: " },
+                                label = { Text("Teach Preference") }
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier
@@ -283,7 +319,7 @@ fun BotChatScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "Start chatting with ${bot?.name ?: "your bot"}.\nUse the Browser icon for Login Handoff & Teach-a-Task, or the menu for Pages & Webhooks.",
+                    "Start chatting with ${bot?.name ?: "your bot"}.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -373,6 +409,12 @@ fun BotChatScreen(
                 onSave = onSaveTool,
                 onDelete = onDeleteTool
             )
+        }
+    }
+
+    if (showAuditSheet && bot != null) {
+        ModalBottomSheet(onDismissRequest = { showAuditSheet = false }) {
+            AuditLogSheetContent(logs = auditLogs)
         }
     }
 }
@@ -624,6 +666,33 @@ private fun ToolsSheetContent(
                         Text(tool.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = { onDelete(tool) }) { Icon(Icons.Default.Delete, contentDescription = "Delete tool") }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun AuditLogSheetContent(logs: List<AuditLogEntity>) {
+    val fmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text("Activity & Audit Log", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Every action, memory, routine, and delegation this bot performed.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(modifier = Modifier.height(12.dp))
+        if (logs.isEmpty()) {
+            Text("No activity recorded yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            logs.take(30).forEach { log ->
+                Card(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(log.actionType.uppercase(), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            Text(fmt.format(Date(log.timestamp)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(log.summary, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }

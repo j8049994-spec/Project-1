@@ -18,11 +18,12 @@ import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,7 +49,8 @@ fun BotsHomeScreen(
     onOpenBot: (Long) -> Unit,
     onOpenGroup: (Long) -> Unit,
     onOpenParallel: () -> Unit,
-    onCreateBot: () -> Unit,
+    onCreateBotInChat: () -> Unit,
+    onCreateBotManual: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     Scaffold(
@@ -61,6 +63,9 @@ fun BotsHomeScreen(
                             Icon(Icons.Default.CompareArrows, contentDescription = "Parallel Scenarios")
                         }
                     }
+                    IconButton(onClick = onCreateBotManual) {
+                        Icon(Icons.Default.Tune, contentDescription = "Templates & Manual Setup")
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Default.Key, contentDescription = "API Keys & Settings")
                     }
@@ -68,9 +73,11 @@ fun BotsHomeScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = onCreateBot) {
-                Icon(Icons.Default.Add, contentDescription = "New Bot")
-            }
+            ExtendedFloatingActionButton(
+                onClick = onCreateBotInChat,
+                icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                text = { Text("New Bot") }
+            )
         }
     ) { padding ->
         LazyColumn(

@@ -15,10 +15,11 @@ import com.pocketbot.app.domain.ProviderPreset
         RoutineEntity::class,
         BotPageEntity::class,
         BotToolEntity::class,
+        AuditLogEntity::class,
         GroupThreadEntity::class,
         GroupMessageEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -28,6 +29,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun routineDao(): RoutineDao
     abstract fun botPageDao(): BotPageDao
     abstract fun botToolDao(): BotToolDao
+    abstract fun auditLogDao(): AuditLogDao
     abstract fun groupChatDao(): GroupChatDao
 
     companion object {

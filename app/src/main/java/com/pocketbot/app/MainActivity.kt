@@ -87,7 +87,12 @@ class MainActivity : ComponentActivity() {
                             onOpenBot = { id -> navController.navigate("chat/$id") },
                             onOpenGroup = { threadId -> navController.navigate("group/$threadId") },
                             onOpenParallel = { navController.navigate("parallel") },
-                            onCreateBot = { navController.navigate("editor/0") },
+                            onCreateBotInChat = {
+                                vm.createConversationalBot { newBotId ->
+                                    navController.navigate("chat/$newBotId")
+                                }
+                            },
+                            onCreateBotManual = { navController.navigate("editor/0") },
                             onOpenSettings = { navController.navigate("settings") }
                         )
                     }
@@ -113,6 +118,7 @@ class MainActivity : ComponentActivity() {
                         val routines by vm.observeRoutines(botId).collectAsState(initial = emptyList())
                         val pages by vm.observePages(botId).collectAsState(initial = emptyList())
                         val tools by vm.observeTools(botId).collectAsState(initial = emptyList())
+                        val auditLogs by vm.observeAuditLogs(botId).collectAsState(initial = emptyList())
 
                         BotChatScreen(
                             bot = bot,
@@ -121,6 +127,7 @@ class MainActivity : ComponentActivity() {
                             routines = routines,
                             pages = pages,
                             tools = tools,
+                            auditLogs = auditLogs,
                             isSending = isSending,
                             streamingText = streamingText,
                             onBack = { navController.popBackStack() },

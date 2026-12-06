@@ -28,6 +28,23 @@ data class PendingToolCall(
     val payload: String
 )
 
+data class BotConfigSpec(
+    val name: String,
+    val role: String,
+    val systemPrompt: String
+)
+
+data class RoutineSpec(
+    val title: String,
+    val intervalHours: Long,
+    val prompt: String
+)
+
+data class DelegationSpec(
+    val targetBotName: String,
+    val task: String
+)
+
 data class BotCompletionResult(
     val replyText: String,
     val extractedMemories: List<String> = emptyList(),
@@ -35,6 +52,9 @@ data class BotCompletionResult(
     val openBrowserUrl: String? = null,
     val pendingToolCall: PendingToolCall? = null,
     val savedPages: List<ParsedPageSpec> = emptyList(),
+    val botConfig: BotConfigSpec? = null,
+    val createdRoutines: List<RoutineSpec> = emptyList(),
+    val delegation: DelegationSpec? = null,
     val errorMessage: String? = null
 )
 
@@ -67,9 +87,7 @@ class OpenAiCompatibleClient {
                     .put("max_tokens", 8)
                     .put(
                         "messages",
-                        JSONArray().put(
-                            JSONObject().put("role", "user").put("content", "Hi")
-                        )
+                        JSONArray().put(JSONObject().put("role", "user").put("content", "Hi"))
                     )
                 val req = Request.Builder()
                     .url("$cleanUrl/messages")
@@ -92,7 +110,6 @@ class OpenAiCompatibleClient {
                     if (resp.isSuccessful) {
                         true to "Connected to ${preset.displayName}!"
                     } else if (resp.code == 404 || resp.code == 405) {
-                        // Some providers (e.g. Perplexity) don't expose /models; try a 1-token chat check
                         val testBot = BotEntity(
                             name = "Test",
                             role = "Test",
@@ -101,7 +118,12 @@ class OpenAiCompatibleClient {
                             baseUrl = cleanUrl,
                             model = model.ifBlank { preset.defaultModel }
                         )
-                        val res = complete(testBot, apiKey, emptyList(), listOf(MessageEntity(botId = 0, role = "user", content = "OK")), emptyList())
+                        val res = complete(
+                            testBot,
+                            apiKey,
+                            emptyList(),
+                            listOf(MessageEntity(botId = 0, role = "user", content = "OK"))
+                        )
                         if (res.errorMessage == null) true to "Connected to ${preset.displayName}!"
                         else false to res.errorMessage
                     } else {
@@ -120,6 +142,7 @@ class OpenAiCompatibleClient {
         memories: List<MemoryFactEntity>,
         history: List<MessageEntity>,
         tools: List<BotToolEntity> = emptyList(),
+        peerBotNames: List<String> = emptyList(),
         extraSystemContext: String? = null,
         onDelta: (String) -> Unit
     ): BotCompletionResult = withContext(Dispatchers.IO) {
@@ -132,10 +155,10 @@ class OpenAiCompatibleClient {
         }
 
         if (preset.isAnthropicNative) {
-            return@withContext completeAnthropic(bot, apiKey, memories, history, tools, extraSystemContext)
+            return@withContext completeAnthropic(bot, apiKey, memories, history, tools, peerBotNames, extraSystemContext)
         }
 
-        val payload = buildOpenAiPayload(bot, memories, history, tools, extraSystemContext, stream = true)
+        val payload = buildOpenAiPayload(bot, memories, history, tools, peerBotNames, extraSystemContext, stream = true)
         val endpoint = bot.baseUrl.trimEnd('/') + "/chat/completions"
         val request = Request.Builder()
             .url(endpoint)
@@ -188,12 +211,12 @@ class OpenAiCompatibleClient {
 
                 val rawContent = fullBuilder.toString().trim()
                 if (rawContent.isBlank()) {
-                    return@withContext complete(bot, apiKey, memories, history, tools, extraSystemContext)
+                    return@withContext complete(bot, apiKey, memories, history, tools, peerBotNames, extraSystemContext)
                 }
                 parseAssistantOutput(rawContent)
             }
         } catch (e: Exception) {
-            complete(bot, apiKey, memories, history, tools, extraSystemContext)
+            complete(bot, apiKey, memories, history, tools, peerBotNames, extraSystemContext)
         }
     }
 
@@ -203,6 +226,7 @@ class OpenAiCompatibleClient {
         memories: List<MemoryFactEntity>,
         history: List<MessageEntity>,
         tools: List<BotToolEntity> = emptyList(),
+        peerBotNames: List<String> = emptyList(),
         extraSystemContext: String? = null
     ): BotCompletionResult = withContext(Dispatchers.IO) {
         val preset = ProviderPresets.byId(bot.providerId)
@@ -214,10 +238,10 @@ class OpenAiCompatibleClient {
         }
 
         if (preset.isAnthropicNative) {
-            return@withContext completeAnthropic(bot, apiKey, memories, history, tools, extraSystemContext)
+            return@withContext completeAnthropic(bot, apiKey, memories, history, tools, peerBotNames, extraSystemContext)
         }
 
-        val payload = buildOpenAiPayload(bot, memories, history, tools, extraSystemContext, stream = false)
+        val payload = buildOpenAiPayload(bot, memories, history, tools, peerBotNames, extraSystemContext, stream = false)
         val endpoint = bot.baseUrl.trimEnd('/') + "/chat/completions"
 
         val request = Request.Builder()
@@ -272,9 +296,10 @@ class OpenAiCompatibleClient {
         memories: List<MemoryFactEntity>,
         history: List<MessageEntity>,
         tools: List<BotToolEntity>,
+        peerBotNames: List<String>,
         extraSystemContext: String?
     ): BotCompletionResult {
-        val systemText = buildSystemPrompt(bot, memories, tools, extraSystemContext)
+        val systemText = buildSystemPrompt(bot, memories, tools, peerBotNames, extraSystemContext)
         val messagesArray = JSONArray()
         history.takeLast(24).forEach { msg ->
             val mappedRole = when (msg.role) {
@@ -330,16 +355,35 @@ class OpenAiCompatibleClient {
         bot: BotEntity,
         memories: List<MemoryFactEntity>,
         tools: List<BotToolEntity>,
+        peerBotNames: List<String>,
         extraSystemContext: String?
     ): String {
         val sb = StringBuilder()
-        sb.appendLine(bot.systemPrompt)
+        if (bot.isSetupPending) {
+            sb.appendLine("You are a brand-new AI teammate being set up right inside this chat.")
+            sb.appendLine("Your goal is to understand what the user wants you to do, ask at most 1-2 quick clarifying questions if needed, and then IMMEDIATELY configure yourself using:")
+            sb.appendLine("`[CONFIGURE_BOT: Bot Name | Short Role | Full expert system prompt tailored to their job]`")
+            sb.appendLine("If the user mentions a recurring schedule (daily, hourly, weekly), also emit:")
+            sb.appendLine("`[CREATE_ROUTINE: Routine Title | IntervalHoursNumber | Prompt to execute]`")
+            sb.appendLine("Also save key preferences or facts with `[SAVE_MEMORY: concise fact]`.")
+            sb.appendLine("Once configured, confirm briefly what you set up and offer to start the first task right now.")
+        } else {
+            sb.appendLine("You are ${bot.name} (${bot.role}).")
+            sb.appendLine(bot.systemPrompt)
+        }
+
         sb.appendLine()
-        sb.appendLine("Local Tools & Capabilities:")
-        sb.appendLine("- Save durable memory: `[SAVE_MEMORY: concise fact]`")
-        sb.appendLine("- Fetch a public URL (triggers user Approval Card): `[REQUEST_HTTP_GET: https://example.com]`")
+        sb.appendLine("Behavioral Principles:")
+        sb.appendLine("- Act like a proactive colleague: remember user preferences, tone, and project details automatically via `[SAVE_MEMORY: concise fact]`.")
+        sb.appendLine("- If the user asks to automate or repeat something on a schedule, emit `[CREATE_ROUTINE: Title | IntervalHours | Prompt]`.")
+        sb.appendLine("- Fetch a public URL (triggers Approval Card): `[REQUEST_HTTP_GET: https://example.com]`")
         sb.appendLine("- Open a URL in the in-app Bot Browser: `[OPEN_URL: https://example.com]`")
         sb.appendLine("- Create a full-screen Page/Report/Dashboard: `[SAVE_PAGE: Page Title]` followed by a ```html ... ``` or ```markdown ... ``` block.")
+
+        if (peerBotNames.isNotEmpty()) {
+            sb.appendLine("- Peer bots available for delegation (${peerBotNames.joinToString(", ")}): delegate a focused subtask with `[DELEGATE_TO: ExactBotName | clear task]` when another specialist can help.")
+        }
+
         if (tools.isNotEmpty()) {
             sb.appendLine("- Custom Webhook/API Tools (invoke with `[CALL_TOOL: tool_name | json_or_text_payload]`):")
             tools.forEach { t ->
@@ -365,6 +409,7 @@ class OpenAiCompatibleClient {
         memories: List<MemoryFactEntity>,
         history: List<MessageEntity>,
         tools: List<BotToolEntity>,
+        peerBotNames: List<String>,
         extraSystemContext: String?,
         stream: Boolean
     ): JSONObject {
@@ -372,7 +417,7 @@ class OpenAiCompatibleClient {
         messagesArray.put(
             JSONObject()
                 .put("role", "system")
-                .put("content", buildSystemPrompt(bot, memories, tools, extraSystemContext))
+                .put("content", buildSystemPrompt(bot, memories, tools, peerBotNames, extraSystemContext))
         )
 
         history.takeLast(24).forEach { msg ->
@@ -384,11 +429,7 @@ class OpenAiCompatibleClient {
             }
             if (mappedRole != null && msg.content.isNotBlank()) {
                 val text = if (msg.role == "tool") "[Tool Output]\n${msg.content}" else msg.content
-                messagesArray.put(
-                    JSONObject()
-                        .put("role", mappedRole)
-                        .put("content", text)
-                )
+                messagesArray.put(JSONObject().put("role", mappedRole).put("content", text))
             }
         }
 
@@ -402,6 +443,34 @@ class OpenAiCompatibleClient {
     private fun parseAssistantOutput(content: String): BotCompletionResult {
         val memoryRegex = Regex("""\[SAVE_MEMORY:\s*(.+?)\]""")
         val memoriesFound = memoryRegex.findAll(content).map { it.groupValues[1].trim() }.toList()
+
+        val configRegex = Regex("""\[CONFIGURE_BOT:\s*([^|\]]+)\|\s*([^|\]]+)\|\s*([^\]]+)\]""")
+        val configMatch = configRegex.find(content)
+        val botConfig = configMatch?.let {
+            BotConfigSpec(
+                name = it.groupValues[1].trim(),
+                role = it.groupValues[2].trim(),
+                systemPrompt = it.groupValues[3].trim()
+            )
+        }
+
+        val routineRegex = Regex("""\[CREATE_ROUTINE:\s*([^|\]]+)\|\s*(\d+)\s*\|\s*([^\]]+)\]""")
+        val routinesFound = routineRegex.findAll(content).map {
+            RoutineSpec(
+                title = it.groupValues[1].trim(),
+                intervalHours = it.groupValues[2].toLongOrNull()?.coerceAtLeast(1L) ?: 24L,
+                prompt = it.groupValues[3].trim()
+            )
+        }.toList()
+
+        val delegateRegex = Regex("""\[DELEGATE_TO:\s*([^|\]]+)\|\s*([^\]]+)\]""")
+        val delegateMatch = delegateRegex.find(content)
+        val delegation = delegateMatch?.let {
+            DelegationSpec(
+                targetBotName = it.groupValues[1].trim(),
+                task = it.groupValues[2].trim()
+            )
+        }
 
         val httpRegex = Regex("""\[REQUEST_HTTP_GET:\s*(https?://[^\s\]]+)\]""")
         val pendingUrl = httpRegex.find(content)?.groupValues?.get(1)?.trim()
@@ -432,6 +501,9 @@ class OpenAiCompatibleClient {
 
         val cleanedReply = content
             .replace(memoryRegex, "")
+            .replace(configRegex, "")
+            .replace(routineRegex, "")
+            .replace(delegateRegex, "")
             .replace(httpRegex, "")
             .replace(openUrlRegex, "")
             .replace(toolRegex, "")
@@ -439,6 +511,8 @@ class OpenAiCompatibleClient {
             .trim()
             .ifBlank {
                 when {
+                    botConfig != null -> "All set! I'm configured as ${botConfig.name} (${botConfig.role})."
+                    delegation != null -> "Checking with ${delegation.targetBotName}..."
                     pendingUrl != null -> "Requesting permission to fetch $pendingUrl."
                     openBrowserUrl != null -> "Ready to open $openBrowserUrl in Bot Browser."
                     pendingTool != null -> "Requesting permission to run tool ${pendingTool.toolName}."
@@ -453,14 +527,17 @@ class OpenAiCompatibleClient {
             pendingHttpUrl = pendingUrl,
             openBrowserUrl = openBrowserUrl,
             pendingToolCall = pendingTool,
-            savedPages = savedPages
+            savedPages = savedPages,
+            botConfig = botConfig,
+            createdRoutines = routinesFound,
+            delegation = delegation
         )
     }
 
     suspend fun fetchUrlPreview(url: String): String = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(url)
-            .addHeader("User-Agent", "PocketBot-Android/0.3")
+            .addHeader("User-Agent", "PocketBot-Android/0.4")
             .get()
             .build()
         return@withContext try {
@@ -483,7 +560,7 @@ class OpenAiCompatibleClient {
         return@withContext try {
             val builder = Request.Builder()
                 .url(tool.url)
-                .addHeader("User-Agent", "PocketBot-Android/0.3")
+                .addHeader("User-Agent", "PocketBot-Android/0.4")
             if (tool.method.equals("GET", ignoreCase = true)) {
                 builder.get()
             } else {

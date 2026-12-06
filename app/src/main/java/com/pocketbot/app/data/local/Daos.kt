@@ -120,6 +120,15 @@ interface BotToolDao {
 }
 
 @Dao
+interface AuditLogDao {
+    @Query("SELECT * FROM audit_logs WHERE botId = :botId ORDER BY timestamp DESC LIMIT 100")
+    fun observeForBot(botId: Long): Flow<List<AuditLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(log: AuditLogEntity): Long
+}
+
+@Dao
 interface GroupChatDao {
     @Query("SELECT * FROM group_threads ORDER BY updatedAt DESC")
     fun observeThreads(): Flow<List<GroupThreadEntity>>
