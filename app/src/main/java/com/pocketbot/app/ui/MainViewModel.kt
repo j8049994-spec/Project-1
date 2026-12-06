@@ -4,6 +4,9 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketbot.app.data.local.BotEntity
+import com.pocketbot.app.data.local.BotPageEntity
+import com.pocketbot.app.data.local.GroupMessageEntity
+import com.pocketbot.app.data.local.GroupThreadEntity
 import com.pocketbot.app.data.local.MemoryFactEntity
 import com.pocketbot.app.data.local.MessageEntity
 import com.pocketbot.app.data.local.RoutineEntity
@@ -26,25 +29,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val bots: StateFlow<List<BotEntity>> = repo.observeBots()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val groupThreads: StateFlow<List<GroupThreadEntity>> = repo.observeGroupThreads()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _isSending = MutableStateFlow(false)
     val isSending: StateFlow<Boolean> = _isSending.asStateFlow()
+
+    private val _streamingText = MutableStateFlow("")
+    val streamingText: StateFlow<String> = _streamingText.asStateFlow()
 
     fun observeBot(botId: Long): Flow<BotEntity?> = repo.observeBot(botId)
     fun observeMessages(botId: Long): Flow<List<MessageEntity>> = repo.observeMessages(botId)
     fun observeMemories(botId: Long): Flow<List<MemoryFactEntity>> = repo.observeMemories(botId)
     fun observeRoutines(botId: Long): Flow<List<RoutineEntity>> = repo.observeRoutines(botId)
+    fun observePages(botId: Long): Flow<List<BotPageEntity>> = repo.observePages(botId)
+
+    fun observeGroupThread(threadId: Long): Flow<GroupThreadEntity?> = repo.observeGroupThread(threadId)
+    fun observeGroupMessages(threadId: Long): Flow<List<GroupMessageEntity>> = repo.observeGroupMessages(threadId)
 
     fun getApiKey(providerId: String): String = repo.getApiKey(providerId)
-    fun saveApiKey(providerId: String, key: String) = repo.saveApiKey(providerId, key)
+    fun saveApiKey(providerId: String, key: String) = repo.saveKeyIfNeeded(providerId, key)
     fun hasAnyKey(): Boolean = ProviderPresets.ALL.any { repo.hasApiKey(it.id) }
+
+    private fun BotRepository.saveKeyIfNeeded(providerId: String, key: String) {
+        saveApiKey(providerId, key)
+    }
 
     fun sendMessage(botId: Long, text: String) {
         if (_isSending.value) return
         viewModelScope.launch {
             _isSending.value = true
+            _streamingText.value = ""
             try {
-                repo.sendMessage(botId, text)
+                repo.sendMessage(botId, text) { partial ->
+                    _streamingText.value = partial
+                }
             } finally {
+                _streamingText.value = ""
                 _isSending.value = false
             }
         }
@@ -53,8 +74,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resolveApproval(message: MessageEntity, approved: Boolean) {
         viewModelScope.launch {
             _isSending.value = true
+            _streamingText.value = ""
             try {
-                repo.resolveApproval(message, approved)
+                repo.resolveApproval(message, approved) { partial ->
+                    _streamingText.value = partial
+                }
+            } finally {
+                _streamingText.value = ""
+                _isSending.value = false
+            }
+        }
+    }
+
+    fun sendBrowserSnapshot(botId: Long, url: String, pageText: String) {
+        viewModelScope.launch {
+            _isSending.value = true
+            try {
+                repo.sendBrowserContextToBot(botId, url, pageText)
             } finally {
                 _isSending.value = false
             }
@@ -95,7 +131,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.toggleRoutine(routine, enabled) }
     }
 
+    fun runRoutineNow(routine: RoutineEntity) {
+        viewModelScope.launch { repo.runRoutineNow(routine) }
+    }
+
     fun deleteRoutine(routine: RoutineEntity) {
         viewModelScope.launch { repo.deleteRoutine(routine) }
+    }
+
+    suspend fun getPage(pageId: Long): BotPageEntity? = repo.getPage(pageId)
+
+    fun deletePage(page: BotPageEntity) {
+        viewModelScope.launch { repo.deletePage(page) }
+    }
+
+    fun createGroupThread(title: String, botIds: List<Long>, onCreated: (Long) -> Unit) {
+        viewModelScope.launch {
+            val id = repo.createGroupThread(title, botIds)
+            onCreated(id)
+        }
+    }
+
+    fun sendGroupMessage(threadId: Long, text: String) {
+        if (_isSending.value) return
+        viewModelScope.launch {
+            _isSending.value = true
+            try {
+                repo.sendGroupMessage(threadId, text)
+            } finally {
+                _isSending.value = false
+            }
+        }
     }
 }

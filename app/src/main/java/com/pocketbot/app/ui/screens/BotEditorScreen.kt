@@ -22,6 +22,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -29,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,6 +53,7 @@ fun BotEditorScreen(
     var providerId by remember(existingBot) { mutableStateOf(initialPreset.id) }
     var baseUrl by remember(existingBot) { mutableStateOf(existingBot?.baseUrl ?: initialPreset.defaultBaseUrl) }
     var model by remember(existingBot) { mutableStateOf(existingBot?.model ?: initialPreset.defaultModel) }
+    var autoApproveReadOnly by remember(existingBot) { mutableStateOf(existingBot?.autoApproveReadOnly ?: false) }
 
     val selectedPreset = ProviderPresets.byId(providerId)
 
@@ -145,6 +148,21 @@ fun BotEditorScreen(
                 }
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-approve read-only web lookups", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Skip Approval Cards when this bot fetches a public URL.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = autoApproveReadOnly, onCheckedChange = { autoApproveReadOnly = it })
+            }
+
             Spacer(modifier = Modifier.height(8.dp))
             Button(
                 enabled = name.isNotBlank() && baseUrl.isNotBlank() && model.isNotBlank(),
@@ -158,7 +176,8 @@ fun BotEditorScreen(
                             systemPrompt = systemPrompt.trim().ifBlank { "You are a helpful AI assistant." },
                             providerId = providerId,
                             baseUrl = baseUrl.trim(),
-                            model = model.trim()
+                            model = model.trim(),
+                            autoApproveReadOnly = autoApproveReadOnly
                         )
                     )
                 }

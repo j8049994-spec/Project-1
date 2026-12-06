@@ -15,6 +15,7 @@ data class BotEntity(
     val baseUrl: String,
     val model: String,
     val temperature: Float = 0.7f,
+    val autoApproveReadOnly: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -37,8 +38,8 @@ data class MessageEntity(
     val role: String, // "user", "assistant", "approval", "tool", "system_info"
     val content: String,
     val approvalStatus: String? = null, // null, "pending", "approved", "denied"
-    val pendingActionType: String? = null, // e.g., "http_get"
-    val pendingActionPayload: String? = null, // e.g., URL
+    val pendingActionType: String? = null, // "http_get", "open_url"
+    val pendingActionPayload: String? = null,
     val timestamp: Long = System.currentTimeMillis()
 )
 
@@ -78,7 +79,59 @@ data class RoutineEntity(
     val botId: Long,
     val title: String,
     val prompt: String,
+    val targetUrl: String? = null,
     val intervalHours: Long = 24,
     val enabled: Boolean = true,
     val lastRunAt: Long? = null
+)
+
+@Entity(
+    tableName = "bot_pages",
+    foreignKeys = [
+        ForeignKey(
+            entity = BotEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["botId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("botId")]
+)
+data class BotPageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val botId: Long,
+    val title: String,
+    val content: String,
+    val isHtml: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "group_threads")
+data class GroupThreadEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val botIdsCsv: String, // e.g. "1,2,3"
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "group_messages",
+    foreignKeys = [
+        ForeignKey(
+            entity = GroupThreadEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["threadId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("threadId")]
+)
+data class GroupMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val threadId: Long,
+    val senderName: String, // "You" or bot name
+    val senderBotId: Long? = null,
+    val content: String,
+    val timestamp: Long = System.currentTimeMillis()
 )

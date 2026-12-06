@@ -11,9 +11,12 @@ import com.pocketbot.app.domain.ProviderPresets
         BotEntity::class,
         MessageEntity::class,
         MemoryFactEntity::class,
-        RoutineEntity::class
+        RoutineEntity::class,
+        BotPageEntity::class,
+        GroupThreadEntity::class,
+        GroupMessageEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -21,6 +24,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
     abstract fun memoryDao(): MemoryDao
     abstract fun routineDao(): RoutineDao
+    abstract fun botPageDao(): BotPageDao
+    abstract fun groupChatDao(): GroupChatDao
 
     companion object {
         @Volatile
@@ -32,7 +37,9 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "pocketbot.db"
-                ).build()
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
                 INSTANCE = instance
                 instance
             }
@@ -52,8 +59,8 @@ abstract class AppDatabase : RoomDatabase() {
                 ),
                 BotEntity(
                     name = "Researcher",
-                    role = "Deep dives, comparisons & fact-checking",
-                    systemPrompt = "You are a thorough research analyst. Break down complex topics, compare options with clear trade-offs, and flag uncertainties directly.",
+                    role = "Deep dives, web lookups & reports",
+                    systemPrompt = "You are a thorough research analyst. Break down complex topics, compare options with clear trade-offs, and save structured reports as Pages when helpful.",
                     providerId = venice.id,
                     baseUrl = venice.defaultBaseUrl,
                     model = venice.defaultModel
@@ -67,7 +74,13 @@ abstract class AppDatabase : RoomDatabase() {
                     model = venice.defaultModel
                 )
             )
-            starterBots.forEach { db.botDao().insert(it) }
+            val ids = starterBots.map { db.botDao().insert(it) }
+            db.groupChatDao().insertThread(
+                GroupThreadEntity(
+                    title = "All-Hands Team Room",
+                    botIdsCsv = ids.joinToString(",")
+                )
+            )
         }
     }
 }

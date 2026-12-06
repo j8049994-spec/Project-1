@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AssistChip
@@ -34,14 +35,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pocketbot.app.data.local.BotEntity
+import com.pocketbot.app.data.local.GroupThreadEntity
 import com.pocketbot.app.domain.ProviderPresets
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BotsHomeScreen(
     bots: List<BotEntity>,
+    groupThreads: List<GroupThreadEntity>,
     hasAnyKey: Boolean,
     onOpenBot: (Long) -> Unit,
+    onOpenGroup: (Long) -> Unit,
     onCreateBot: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -95,6 +99,63 @@ fun BotsHomeScreen(
                         }
                     }
                 }
+            }
+
+            if (groupThreads.isNotEmpty()) {
+                item {
+                    Text(
+                        "Team Rooms",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                items(groupThreads, key = { "group_${it.id}" }) { thread ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenGroup(thread.id) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f)
+                            ) {
+                                Icon(
+                                    Icons.Default.Groups,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(12.dp),
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    thread.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    "Multi-bot collaboration • @mention bots",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    "My Bots",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             items(bots, key = { it.id }) { bot ->

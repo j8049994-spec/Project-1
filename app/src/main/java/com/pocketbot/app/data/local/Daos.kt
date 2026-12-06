@@ -13,6 +13,9 @@ interface BotDao {
     @Query("SELECT * FROM bots ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<BotEntity>>
 
+    @Query("SELECT * FROM bots")
+    suspend fun getAll(): List<BotEntity>
+
     @Query("SELECT * FROM bots WHERE id = :botId")
     fun observeById(botId: Long): Flow<BotEntity?>
 
@@ -84,4 +87,49 @@ interface RoutineDao {
 
     @Delete
     suspend fun delete(routine: RoutineEntity)
+}
+
+@Dao
+interface BotPageDao {
+    @Query("SELECT * FROM bot_pages WHERE botId = :botId ORDER BY createdAt DESC")
+    fun observeForBot(botId: Long): Flow<List<BotPageEntity>>
+
+    @Query("SELECT * FROM bot_pages WHERE id = :pageId")
+    suspend fun getById(pageId: Long): BotPageEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(page: BotPageEntity): Long
+
+    @Delete
+    suspend fun delete(page: BotPageEntity)
+}
+
+@Dao
+interface GroupChatDao {
+    @Query("SELECT * FROM group_threads ORDER BY updatedAt DESC")
+    fun observeThreads(): Flow<List<GroupThreadEntity>>
+
+    @Query("SELECT * FROM group_threads WHERE id = :threadId")
+    fun observeThread(threadId: Long): Flow<GroupThreadEntity?>
+
+    @Query("SELECT * FROM group_threads WHERE id = :threadId")
+    suspend fun getThread(threadId: Long): GroupThreadEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertThread(thread: GroupThreadEntity): Long
+
+    @Update
+    suspend fun updateThread(thread: GroupThreadEntity)
+
+    @Delete
+    suspend fun deleteThread(thread: GroupThreadEntity)
+
+    @Query("SELECT * FROM group_messages WHERE threadId = :threadId ORDER BY timestamp ASC, id ASC")
+    fun observeMessages(threadId: Long): Flow<List<GroupMessageEntity>>
+
+    @Query("SELECT * FROM group_messages WHERE threadId = :threadId ORDER BY timestamp ASC, id ASC")
+    suspend fun getMessages(threadId: Long): List<GroupMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessage(msg: GroupMessageEntity): Long
 }
